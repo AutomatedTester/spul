@@ -125,6 +125,11 @@ page downloads, or what a test types, which a recording keeps so that the run
 can be forked. A fork and a promoted test send `spul:redacted` in place of what
 was taken out.
 
+Passwords that are sent, as JSON or in a form, are taken out without any
+setting: each field with a name such as `password`, `newPassword` or
+`user[pwd]`. A fork and a promoted test still have those that the test sent
+itself with `http.send`.
+
 ## What your project may need as well
 
 | Your project has | Add |

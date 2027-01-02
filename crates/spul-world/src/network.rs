@@ -70,6 +70,7 @@ use crate::{
     faults::Applied,
     gate::{Decision, Gate, Mode},
     paused::{Paused, PAUSED},
+    redact::Redactor,
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
 };
@@ -113,6 +114,9 @@ const RESPONSE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long the browser has to hand over the body of a request it holds.
 const REQUEST_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long after the answer to a command the one to another that went out
+/// just before it may come.
+const BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long stop asks for the body of a response the page never read.
 const UNREAD_BODY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -190,6 +194,12 @@ pub struct Handled {
     /// Whether a tape answered it though its body could not be read, so the
     /// two were not compared.
     pub unread: bool,
+    /// What it sent, empty for nothing: `None` while that is not known, or
+    /// when the browser would not say. No run may keep it: see `kept`.
+    pub body: Option<Bytes>,
+    /// The same as a run keeps it, without passwords and what the world
+    /// redacts.
+    pub kept: Option<Bytes>,
     /// The faults it met.
     pub faults: Vec<FaultRef>,
 }
@@ -387,6 +397,19 @@ impl Verdicts {
             .rev()
             .find(|h| h.request == request && h.redirect_count == redirect_count)
             .cloned()
+    }
+
+    /// What each request so far sent, by its id and redirect count, empty for
+    /// nothing: those the gate does not know it of are left out. The gate has
+    /// it before the page is answered, and the run only once the browser has
+    /// said that it was, and without passwords and what the world redacts.
+    pub fn sent(&self) -> HashMap<(String, u64), Bytes> {
+        let state = lock(&self.0);
+        let sent = state.handled.iter().filter_map(|h| {
+            let body = h.body.clone()?;
+            has_request_body(&h.method).then(|| ((h.request.clone(), h.redirect_count), body))
+        });
+        sent.collect()
     }
 
     /// Whether a request whose error the browser has sent may still get a
@@ -674,26 +697,25 @@ impl Interceptor {
                 Err(_) => collect(json!(["response"])).await?,
             };
             me.collector = collector["collector"].as_str().map(str::to_owned);
-        } else if services.is_some() || sends_bodies(options.tape.as_ref()) {
-            // What a page sends to a service has to be handed on, and what a
-            // tape answers is compared with what the tape recorded.
-            let collector = bidi
-                .command(
-                    "network.addDataCollector",
-                    scope(json!({
-                        "dataTypes": ["request"],
-                        "maxEncodedDataSize": MAX_RECORDED_BODY,
-                    })),
-                )
-                .await;
-            match collector {
-                Ok(collector) => {
-                    request_bodies = true;
-                    me.collector = collector["collector"].as_str().map(str::to_owned);
-                }
-                Err(e) if services.is_some() => return Err(e.into()),
-                // The run says that bodies could not be read.
-                Err(_) => {}
+        }
+        // What a page sends to a service has to be handed on, what a tape
+        // answers is compared with what the tape recorded, and the run says
+        // what the page sent.
+        let mut asked = None;
+        if options.mode != Mode::Record {
+            let requests = scope(json!({
+                "dataTypes": ["request"],
+                "maxEncodedDataSize": MAX_RECORDED_BODY,
+            }));
+            let add = "network.addDataCollector";
+            if services.is_some() {
+                let collector = bidi.command(add, requests).await?;
+                request_bodies = true;
+                me.collector = collector["collector"].as_str().map(str::to_owned);
+            } else {
+                // Every session has one, so it goes out with the
+                // subscription, for no round trip of its own.
+                asked = Some(bidi.ask(add, requests));
             }
         }
         // Of its own, since only Chrome knows the event. Firefox refuses it,
@@ -701,7 +723,15 @@ impl Interceptor {
         let holds = bidi.ask("session.subscribe", scope(json!({"events": [PAUSED]})));
         let subscribed = bidi
             .command("session.subscribe", scope(json!({"events": wanted})))
-            .await?;
+            .await;
+        if let Some(asked) = asked {
+            // Refused, the run says that bodies could not be read.
+            if let Some(collector) = beside(asked).await {
+                request_bodies = true;
+                me.collector = collector["collector"].as_str().map(str::to_owned);
+            }
+        }
+        let subscribed = subscribed?;
         let holds = holds.await.unwrap_or_default();
         me.subscriptions = [subscribed, holds]
             .iter()
@@ -732,6 +762,7 @@ impl Interceptor {
         let (caught, catches) = mpsc::unbounded_channel();
         me.caught = Some(caught.clone());
         let task = Task {
+            redactor: Redactor::of_sent(Some(&options.world)),
             owner,
             services: services.clone(),
             answers,
@@ -968,9 +999,21 @@ impl Interceptor {
             let _ = task.await;
         }
         self.unread().await;
-        for (method, params) in self.cleanup() {
+        // All at once: each is waited for, and none waits for another.
+        let mut cleanup = self.cleanup();
+        let last = cleanup.pop();
+        let asked: Vec<_> = cleanup
+            .into_iter()
+            .map(|(method, params)| (method, bidi.ask(method, params)))
+            .collect();
+        if let Some((method, params)) = last {
             if let Err(e) = bidi.command(method, params).await {
                 tool_errors.push(format!("{method}: {e}"));
+            }
+        }
+        for (method, done) in asked {
+            if beside(done).await.is_none() {
+                tool_errors.push(format!("{method}: the browser did not do it"));
             }
         }
         let mut state = lock(&self.state);
@@ -1291,17 +1334,17 @@ fn may_be_at_hand(params: &Value) -> bool {
     params["request"]["destination"] == "image"
 }
 
+/// The answer to a command that went out just before one that was waited for,
+/// `None` if the browser refused it or does not answer.
+async fn beside(asked: impl std::future::Future<Output = Option<Value>>) -> Option<Value> {
+    tokio::time::timeout(BESIDE_WAIT, asked).await.ok()?
+}
+
 /// Whether `network.getData` failed because the request has no body: each
 /// browser says so in its own way.
 fn has_no_body(e: &BidiError) -> bool {
     matches!(e, BidiError::Command { error, message, .. }
         if error == "no such network data" || message.contains("No post data available"))
-}
-
-/// Whether a replay of `tape` can be asked for something with a body.
-fn sends_bodies(tape: Option<&Tape>) -> bool {
-    let mut entries = tape.iter().flat_map(|t| &t.entries);
-    entries.any(|e| has_request_body(&e.request.method))
 }
 
 /// The value of a BiDi header list's first header named `name`, as text.
@@ -1713,6 +1756,18 @@ fn page_body(bytes: &Value, size: usize, content_type: &str) -> Option<Bytes> {
     }
 }
 
+/// A page's request as a tape would keep it, for the gate to compare.
+fn taped(request: &Value, method: &str, url: &str, body: &Bytes) -> TapeRequest {
+    let (body, encoding) = services::tape_body(body);
+    TapeRequest {
+        method: method.to_owned(),
+        url: url.to_owned(),
+        headers: recorded_request_headers(&request["headers"]),
+        body,
+        encoding,
+    }
+}
+
 /// The body that Chrome's own events carry with a request, if it is whole.
 ///
 /// This gets around a bug in chromium-bidi, the WebDriver BiDi layer in
@@ -1860,6 +1915,8 @@ enum Taken {
 }
 
 struct Task {
+    /// For the bodies that the run keeps.
+    redactor: Redactor,
     owner: Arc<dyn HasBidi>,
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
@@ -2293,6 +2350,15 @@ impl Task {
             }
             (Some(_), _) => None,
         };
+        // One for a service is read as it is passed on.
+        let body = match &service {
+            Some(_) => None,
+            None => {
+                let key = (id.clone(), redirect_count);
+                lock(&self.state).reading.insert(key);
+                self.page_sent(params, &method).await
+            }
+        };
         let to_app = service.is_some() || is_of(&url, app.as_deref());
         let (headers, changed) = self.with_the_worlds(&id, &request["headers"], to_app);
         let onwards = || continue_with(&id, &headers, changed, traceparent.as_deref());
@@ -2302,9 +2368,7 @@ impl Task {
             Some(_) => Ok(Decision::Open),
             None if by_fault.is_some() => Ok(Decision::Open),
             None if self.gate.asks_tape(&method, &url, navigation) => {
-                let key = (id.clone(), redirect_count);
-                lock(&self.state).reading.insert(key);
-                let sent = self.sent(params, &method, &url).await;
+                let sent = body.as_ref().map(|b| taped(request, &method, &url, b));
                 unread = sent.is_none();
                 self.gate
                     .decide_sent(&method, &url, navigation, sent.as_ref())
@@ -2424,6 +2488,7 @@ impl Task {
             .insert((id.clone(), redirect_count), params.clone());
         let what = format!("{method} {url}");
         let asked = (method.clone(), url.clone());
+        let kind = header(&request["headers"], "content-type");
         let handled = Handled {
             request: id.clone(),
             redirect_count,
@@ -2433,6 +2498,8 @@ impl Task {
             periodic,
             differs,
             unread,
+            kept: body.as_ref().map(|b| self.redactor.bytes(b, kind)),
+            body,
             faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
@@ -2545,7 +2612,10 @@ impl Task {
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(params, &asked.method, kind);
         match body.await {
-            Ok(body) => asked.body = body,
+            Ok(body) => {
+                self.know(index, &body, Some(kind));
+                asked.body = body;
+            }
             Err(why) => {
                 let method = &asked.method;
                 let e = format!("{method} {url}: {why}");
@@ -2657,10 +2727,20 @@ impl Task {
             index,
         }) = self.files.insert(key.clone(), held)
         {
+            let kind = asked.headers.get("content-type");
+            let kind = kind.and_then(|k| k.to_str().ok());
+            self.know(index, &missed.body, kind);
             asked.body = missed.body;
             self.ask(services, *asked, key, index);
         }
         None
+    }
+
+    /// Notes what the page's request at `index` sent.
+    fn know(&self, index: usize, body: &Bytes, kind: Option<&str>) {
+        let kept = self.redactor.bytes(body, kind);
+        let handled = &mut lock(&self.state).handled[index];
+        (handled.body, handled.kept) = (Some(body.clone()), Some(kept));
     }
 
     /// Asks the service. Its answer comes back as [`Answered`].
@@ -2678,24 +2758,20 @@ impl Task {
         }
     }
 
-    /// A request the browser holds as a tape would keep it, for the gate to
-    /// compare: `None` when its body cannot be read.
-    async fn sent(&self, params: &Value, method: &str, url: &str) -> Option<TapeRequest> {
+    /// The body of a request the browser holds and no service answers: `None`
+    /// when it cannot be read.
+    async fn page_sent(&self, params: &Value, method: &str) -> Option<Bytes> {
+        let request = &params["request"];
         let caught = self.caught.contains_key(&catcher::hop(params));
-        if has_request_body(method) && !self.request_bodies && !caught {
+        // Asked for a form's file, Chrome would not answer while it holds the
+        // form: see `told_body`.
+        let kept = self.request_bodies && !posts_file(request);
+        if has_request_body(method) && !kept && !caught {
             return None;
         }
-        let request = &params["request"];
         let kind = header(&request["headers"], "content-type");
         let body = self.request_body(params, method, kind.unwrap_or_default());
-        let (body, encoding) = services::tape_body(&body.await.ok()?);
-        Some(TapeRequest {
-            method: method.to_owned(),
-            url: url.to_owned(),
-            headers: recorded_request_headers(&request["headers"]),
-            body,
-            encoding,
-        })
+        body.await.ok()
     }
 
     /// The body of a request the browser holds, or why it cannot be had.

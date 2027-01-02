@@ -6,12 +6,13 @@
 //! package of that name owns it, at `<package>/<tapes.dir>/<title>.json`.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 use spul_browser::browser::Browser;
 use spul_build::{
@@ -28,7 +29,7 @@ use spul_world::{
     catcher::Catcher,
     gate::{fits, Mode},
     host::HostPattern,
-    network::{Holder, Interceptor, Options, Verdict, Verdicts},
+    network::{has_request_body, Holder, Interceptor, Options, Verdict, Verdicts},
     redact::Redactor,
     services::{Recorded, ServiceGate},
     tape,
@@ -532,6 +533,11 @@ impl Annotator {
             && self.verdicts.deciding(request, redirect_count)
     }
 
+    /// See [`Verdicts::sent`].
+    pub(crate) fn sent(&self) -> HashMap<(String, u64), Bytes> {
+        self.verdicts.sent()
+    }
+
     /// The session's requests so far that its tape did not record, each named
     /// with how it differs from the one whose answer it was given.
     pub(crate) fn unrecorded(&self) -> Vec<String> {
@@ -565,18 +571,16 @@ impl Annotator {
         (!self.recording).then(|| self.from_tape.lock().expect("tape entries lock").clone())
     }
 
-    pub(crate) fn annotate(&self, body: &mut Value) {
-        let Ok(phase) = serde_json::from_value::<NetworkPhase>(body["phase"].clone()) else {
-            return;
-        };
+    ///
+    /// Gives what the request sent, for the run to keep with its last step.
+    pub(crate) fn annotate(&self, body: &mut Value) -> Option<Bytes> {
+        let phase = serde_json::from_value::<NetworkPhase>(body["phase"].clone()).ok()?;
         if let (Some(method), Some(url)) = (body["method"].as_str(), body["url"].as_str()) {
             if self.polls.iter().any(|m| fits(m, method, url)) {
                 body["periodic"] = json!(true);
             }
         }
-        let Some(request) = body["request"].as_str().map(str::to_owned) else {
-            return;
-        };
+        let request = body["request"].as_str()?.to_owned();
         let redirect_count = body["redirect_count"].as_u64().unwrap_or(0);
         if phase == NetworkPhase::Request {
             self.announced
@@ -591,9 +595,7 @@ impl Annotator {
                     .push((request.clone(), redirect_count));
             }
         }
-        let Some(handled) = self.verdicts.of(&request, redirect_count) else {
-            return;
-        };
+        let handled = self.verdicts.of(&request, redirect_count)?;
         if let (
             NetworkPhase::Response | NetworkPhase::Error,
             Verdict::Answered(Some(AnsweredBy::Tape { tape, entry })),
@@ -633,6 +635,11 @@ impl Annotator {
             }
             _ => {}
         }
+        // As with the faults, never on the request's own step.
+        let last = phase != NetworkPhase::Request;
+        handled
+            .kept
+            .filter(|_| last && has_request_body(&handled.method))
     }
 }
 

@@ -22,6 +22,17 @@ pub struct Redactor {
     anywhere: Vec<String>,
     /// The dotted paths, which match from the root.
     paths: Vec<Vec<String>>,
+    /// Whether fields that are passwords by their name are redacted too.
+    passwords: bool,
+}
+
+/// What the name of a password has in it, in lower case.
+const PASSWORDS: [&str; 5] = ["password", "passwd", "passphrase", "passcode", "pwd"];
+
+fn is_password(name: &str) -> bool {
+    let name: String = name.chars().filter(|c| !matches!(c, '-' | '_')).collect();
+    let name = name.to_ascii_lowercase();
+    PASSWORDS.iter().any(|p| name.contains(p))
 }
 
 impl Redactor {
@@ -40,6 +51,16 @@ impl Redactor {
             query: redact.query.unwrap_or_default(),
             anywhere,
             paths: paths.into_iter().map(path).collect(),
+            passwords: false,
+        }
+    }
+
+    /// The same for what a run keeps of a request, where passwords need no
+    /// setting. Nothing sends that again, as a tape or a fork does.
+    pub fn of_sent(world: Option<&World>) -> Redactor {
+        Redactor {
+            passwords: true,
+            ..Redactor::of(world)
         }
     }
 
@@ -104,7 +125,7 @@ impl Redactor {
     /// `body` with each named field replaced, when it is JSON, or a form by
     /// its `content_type`. The rest of it stays byte for byte.
     pub fn body<'a>(&self, body: &'a [u8], content_type: Option<&str>) -> Cow<'a, [u8]> {
-        if self.anywhere.is_empty() && self.paths.is_empty() {
+        if self.anywhere.is_empty() && self.paths.is_empty() && !self.passwords {
             return Cow::Borrowed(body);
         }
         // JSON whatever it is called: some clients call every body a form.
@@ -116,7 +137,7 @@ impl Redactor {
         };
         if serde_json::from_slice::<serde::de::IgnoredAny>(&body[start..]).is_ok() {
             let paths = self.paths.iter().map(Vec::as_slice).collect();
-            let secret = Json { body, at: start }.named(&self.anywhere, paths);
+            let secret = Json { body, at: start }.named(|name| self.anywhere(name), paths);
             return replaced(body, secret, &format!("\"{REDACTED}\""));
         }
         if !content_type.is_some_and(is_form) {
@@ -144,6 +165,11 @@ impl Redactor {
         }
     }
 
+    /// Whether a field of this name is redacted wherever it is.
+    fn anywhere(&self, name: &str) -> bool {
+        self.anywhere.iter().any(|n| n == name) || (self.passwords && is_password(name))
+    }
+
     /// Whether a form's field is named. `user[password]` is the field
     /// `password` of `user`, as Rails, PHP and Express read it, and the
     /// numbers in `cards[0][number]` are places in a list.
@@ -151,9 +177,8 @@ impl Redactor {
         let parts = name.split('[').map(|p| p.strip_suffix(']').unwrap_or(p));
         let item = |p: &&str| p.is_empty() || p.bytes().all(|b| b.is_ascii_digit());
         let parts: Vec<_> = parts.filter(|p| !item(p)).collect();
-        self.anywhere
-            .iter()
-            .any(|n| n == name || parts.contains(&n.as_str()))
+        self.anywhere(name)
+            || parts.iter().any(|part| self.anywhere(part))
             || self.paths.iter().any(|path| {
                 path.join(".") == name
                     || (path.len() <= parts.len() && path.iter().zip(&parts).all(|(a, b)| a == b))
@@ -368,7 +393,11 @@ struct Open<'p> {
 impl Json<'_> {
     /// Where the values of the named fields are, in order. It keeps what is
     /// open in a list of its own: a body can be nested deeper than the stack.
-    fn named(mut self, anywhere: &[String], paths: Vec<&[String]>) -> Vec<Range<usize>> {
+    fn named(
+        mut self,
+        anywhere: impl Fn(&str) -> bool,
+        paths: Vec<&[String]>,
+    ) -> Vec<Range<usize>> {
         let mut secrets = Vec::new();
         let mut open: Vec<Open> = Vec::new();
         let mut next = Some((Some(paths), false));
@@ -410,7 +439,7 @@ impl Json<'_> {
                 Some(paths) => {
                     let below = paths.iter().filter(|p| p[0] == key).map(|p| &p[1..]);
                     let below: Vec<_> = below.collect();
-                    let named = anywhere.contains(&key) || below.iter().any(|p| p.is_empty());
+                    let named = anywhere(&key) || below.iter().any(|p| p.is_empty());
                     ((!named).then_some(below), named)
                 }
             });
@@ -534,6 +563,26 @@ mod tests {
         assert_eq!(body(&["a"], "text/plain", "a=1"), "a=1");
         // Some clients call JSON one.
         assert_eq!(form(&["a"], r#"{"a":1}"#), r#"{"a":"spul:redacted"}"#);
+    }
+
+    #[test]
+    fn a_password_that_is_sent_needs_no_setting() {
+        let sent = |redactor: Redactor, kind: &str, body: &str| {
+            String::from_utf8(redactor.body(body.as_bytes(), Some(kind)).into_owned()).unwrap()
+        };
+        let was = r#"{"newPassword":"a","user":[{"pass_word":"b","PWD":1}],"pass":2,"email":"e"}"#;
+        let now = r#"{"newPassword":"spul:redacted","user":[{"pass_word":"spul:redacted","PWD":"spul:redacted"}],"pass":2,"email":"e"}"#;
+        assert_eq!(sent(Redactor::of_sent(None), "application/json", was), now);
+        assert_eq!(
+            sent(
+                Redactor::of_sent(None),
+                FORM,
+                "user[password_confirmation]=a&login-passwd=b&name=c"
+            ),
+            "user[password_confirmation]=spul:redacted&login-passwd=spul:redacted&name=c"
+        );
+        // What is sent again keeps them, unless the world says so.
+        assert_eq!(sent(Redactor::of(None), "application/json", was), was);
     }
 
     #[test]

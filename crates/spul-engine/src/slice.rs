@@ -72,6 +72,7 @@ use tokio::{
 use crate::{
     gate, quiet,
     redact::Redacted,
+    requests,
     shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -191,6 +192,9 @@ struct Scribe {
     page: Option<Causes>,
     /// Each request sent in, by its trace.
     sent: Mutex<HashMap<String, Sent>>,
+    /// The bodies of requests that the run has without their secrets, as they
+    /// were sent: for the test, while the session lasts.
+    bodies: Mutex<requests::Bodies>,
     /// Whether a pass-through host answered a call.
     passed_through: AtomicBool,
     /// Set once the slice is ready and has settled.
@@ -258,6 +262,10 @@ impl Scribe {
             return;
         }
         step.origin = without_ready_trace(step.origin);
+        if let Some(sent) = step.sent.take() {
+            let key = (step.origin.process.clone(), step.request.clone(), 0);
+            self.bodies.lock().expect("bodies lock").insert(key, sent);
+        }
         let blob = step.body.as_ref().and_then(|b| {
             let stored = self.writer.put_blob(b);
             stored.map_err(|e| self.lose(e.to_string())).ok()
@@ -371,6 +379,7 @@ impl Scribe {
             periodic: false,
             faults: Vec::new(),
             body: None,
+            sent: None,
         };
         self.step(base.clone());
         self.step(Step {
@@ -1561,6 +1570,11 @@ impl Live {
         Some(used.map(entry).collect())
     }
 
+    /// What the requests sent whose bodies the run has without their secrets.
+    pub(crate) fn bodies(&self) -> requests::Bodies {
+        self.scribe.bodies.lock().expect("bodies lock").clone()
+    }
+
     pub(crate) fn passed_through(&self) -> bool {
         self.scribe.passed_through.load(Ordering::SeqCst)
     }
@@ -1960,6 +1974,13 @@ impl Slices {
         self.live_of(session).ok().map(|live| live.probe())
     }
 
+    /// [`Live::bodies`] of `run`, while a session has it.
+    pub(crate) fn bodies(&self, run: &str) -> requests::Bodies {
+        let live = self.live.lock().expect("slices lock");
+        let of_run = live.values().find(|l| l.scribe.writer.run() == run);
+        of_run.map(|l| l.bodies()).unwrap_or_default()
+    }
+
     pub(crate) fn passed_through(&self, session: &Session) -> bool {
         let live = self.live_of(session);
         live.is_ok_and(|l| l.passed_through())
@@ -2319,9 +2340,10 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
-            redactor: Redactor::of(Some(&world)),
+            redactor: Redactor::of_sent(Some(&world)),
             page: causes,
             sent: Mutex::new(HashMap::new()),
+            bodies: Mutex::default(),
             passed_through: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),

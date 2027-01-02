@@ -67,6 +67,7 @@ use crate::{
     gate::{self, SessionGate},
     native::{NativeApp, NativeApps},
     redact::Redacted,
+    requests::{self, PAGE},
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -244,7 +245,9 @@ impl TimelineWriter for Tracked {
                     return Ok(0);
                 }
                 drop(undecided);
-                annotator.annotate(&mut body);
+                if let Some(sent) = annotator.annotate(&mut body) {
+                    body["request_body"] = json!(self.inner.put_blob(&sent)?.0);
+                }
             }
         }
         if stream == Stream::Log && body["error"] == NAME_SHARED {
@@ -1119,6 +1122,20 @@ impl Browsers {
         for framing in taking {
             framed(&framing).await;
         }
+    }
+
+    /// What the page of `run` sent so far, if a session still has it (see
+    /// [`gate::Annotator::sent`]), and [`slice::Live::bodies`] of its slice.
+    pub(crate) fn sent(&self, run: &str) -> requests::Bodies {
+        let live = self.live.lock().expect("session map lock");
+        let Some(live) = live.values().find(|l| l.writer.run() == run) else {
+            return HashMap::new();
+        };
+        let mut all = live.slice().map(|s| s.bodies()).unwrap_or_default();
+        let page = live.writer.annotator.get().map(|a| a.sent());
+        let page = page.into_iter().flatten();
+        all.extend(page.map(|((request, hop), body)| ((PAGE.to_owned(), request, hop), body)));
+        all
     }
 
     /// Whether a pass-through host answered any of the session's requests

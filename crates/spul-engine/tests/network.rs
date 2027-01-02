@@ -451,6 +451,129 @@ async fn a_warm_browser_keeps_nothing_of_the_session_before() {
     c.daemon.shutdown().await;
 }
 
+/// The page can show its answer before the browser says that the request has
+/// one.
+#[tokio::test]
+async fn what_a_page_sent_is_there_as_soon_as_the_action_answers() {
+    let Some(options) = browser() else { return };
+    let html = r#"<button>Send</button><p id="out">waiting</p><script>
+let n = 0;
+document.querySelector('button').onclick = async () => {
+  const body = new URLSearchParams({ n: ++n, filler: 'x'.repeat(200000) });
+  await fetch('/api/order', { method: 'POST', body });
+  out.textContent = 'Sent';
+};</script>"#;
+    let dir = repo(&format!(
+        "{}[world.fixtures.order]\nmatch = {{ url = \"http://app.test/api/order\" }}\n\
+         response = {{ body = \"ok\" }}\n",
+        page_fixture("page", "http://app.test/", html),
+    ));
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    let locator = json!({"role": "button", "name": "Send"});
+    for n in 1..=10 {
+        let tap = json!({"session": s, "intent": "tap", "locator": locator});
+        c.ok(Method::ActPerform, tap).await;
+        let posts = json!({"run": run, "method": "POST"});
+        let listed = c.ok(Method::RequestList, posts).await;
+        let sent = listed["requests"].as_array().unwrap();
+        assert_eq!(sent.len(), n);
+        let last = &sent[n - 1];
+        assert!(last["handle"].is_string(), "{n}: {last}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+#[tokio::test]
+async fn a_test_reads_what_its_page_sent() {
+    let Some(options) = browser() else { return };
+    let html = r#"<meta charset="utf-8"><button>Send</button><p id="out">waiting</p><script>
+const post = (kind, body) => fetch('/api/' + kind, { method: 'POST', body });
+document.querySelector('button').onclick = async () => {
+  await post('order', JSON.stringify({ lines: [1], note: 'blåbær' }));
+  await post('form', new URLSearchParams({ email: 'ada@example.com' }));
+  await post('bytes', new Uint8Array([0, 159, 146, 150]));
+  await post('nothing');
+  await fetch('/api/read');
+  await post('refused', 'hello').catch(() => {});
+  out.textContent = 'Sent';
+};</script>
+<form action="/done" method="post"><input name="colour" value="red"><button>Save</button></form>"#;
+    let dir = repo(&format!(
+        "{}{}{}",
+        page_fixture("page", "http://app.test/", html),
+        page_fixture("done", "http://app.test/done", "<p>Done</p>"),
+        ["order", "form", "bytes", "nothing", "read"]
+            .map(|kind| format!(
+                "[world.fixtures.{kind}]\nmatch = {{ url = \"http://app.test/api/{kind}\" }}\n\
+                 response = {{ body = \"ok\" }}\n"
+            ))
+            .concat()
+    ));
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    for (button, says) in [("Send", "Sent"), ("Save", "Done")] {
+        let locator = json!({"role": "button", "name": button});
+        let tap = json!({"session": s, "intent": "tap", "locator": locator});
+        c.ok(Method::ActPerform, tap).await;
+        c.ok(Method::TreeGet, json!({"session": s})).await;
+        if button == "Save" {
+            break;
+        }
+        // The refused one fails the next check, by name.
+        let seen = c.says(&s, says).await;
+        assert!(
+            seen["detail"].to_string().contains("/api/refused"),
+            "{seen}"
+        );
+    }
+    let listed = c.ok(Method::RequestList, json!({"run": run})).await;
+    let mut said = Vec::new();
+    for sent in listed["requests"].as_array().unwrap() {
+        let mut sent = sent.clone();
+        if let Some(handle) = sent["handle"].as_str() {
+            sent["handle"] =
+                c.ok(Method::HandleRead, json!({"handle": handle})).await["value"].clone();
+        }
+        let body = ["json", "text", "handle", "unread"]
+            .into_iter()
+            .find_map(|field| Some((field, sent.get(field)?.clone())));
+        let url = sent["url"].as_str().unwrap();
+        said.push((
+            url.replace("http://app.test", ""),
+            sent["phase"].clone(),
+            body,
+        ));
+    }
+    let of = |path: &str, phase: &str, body| (path.to_owned(), json!(phase), body);
+    assert_eq!(
+        said,
+        [
+            of("/", "response", None),
+            of(
+                "/api/order",
+                "response",
+                Some(("json", json!({"lines": [1], "note": "blåbær"})))
+            ),
+            of(
+                "/api/form",
+                "response",
+                Some(("text", json!("email=ada%40example.com")))
+            ),
+            of(
+                "/api/bytes",
+                "response",
+                Some(("handle", json!("AJ+Slg==")))
+            ),
+            of("/api/nothing", "response", None),
+            of("/api/read", "response", None),
+            of("/api/refused", "refused", Some(("text", json!("hello")))),
+            of("/done", "response", Some(("text", json!("colour=red")))),
+        ]
+    );
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
 /// The run's events, whole.
 async fn events(c: &Client, run: &str) -> Vec<Value> {
     c.ok(Method::TimelineQuery, json!({"run": run})).await["events"]
@@ -1530,4 +1653,47 @@ async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
     let urls: Vec<_> = urls.iter().filter_map(|e| e["url"].as_str()).collect();
     let data = "http://replayed.test:8123/api/data?token=spul:redacted";
     assert!(urls.contains(&data), "{urls:?}");
+}
+
+#[tokio::test]
+async fn what_a_page_sends_is_kept_without_what_the_world_redacts() {
+    let Some(options) = browser() else { return };
+    let html = r#"<form action="/done?token=hidden" method="post"><input name="user[password]" value="word">
+<input name="colour" value="red"><button>Save</button></form><button onclick="order()">Send</button>
+<p id="out">waiting</p><script>
+const order = async () => {
+  const body = JSON.stringify({ newPassword: 'word', card: 1, lines: [1] });
+  await fetch('/api/order', { method: 'POST', body });
+  out.textContent = 'Sent';
+};</script>"#;
+    let dir = repo(&format!(
+        "[world.redact]\nquery = [\"token\"]\nfields = [\"card\"]\n{}{}\
+         [world.fixtures.order]\nmatch = {{ url = \"http://app.test/api/order\" }}\n\
+         response = {{ body = \"ok\" }}\n",
+        page_fixture("page", "http://app.test/", html),
+        page_fixture("done", "http://app.test/done*", "<p>Done</p>"),
+    ));
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    for (button, says) in [("Send", "Sent"), ("Save", "Done")] {
+        let locator = json!({"role": "button", "name": button});
+        let tap = json!({"session": s, "intent": "tap", "locator": locator});
+        c.ok(Method::ActPerform, tap).await;
+        assert_eq!(c.says(&s, says).await["outcome"], "pass");
+    }
+    let posts = json!({"run": run, "method": "POST"});
+    let listed = c.ok(Method::RequestList, posts.clone()).await;
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    let kept = c.ok(Method::RequestList, posts).await;
+    // The test reads what was sent, and the run does not have it. A password
+    // needs no setting.
+    let hidden = "spul:redacted";
+    for (listed, word, card) in [(listed, "word", json!(1)), (kept, hidden, json!(hidden))] {
+        let said = &listed["requests"];
+        let order = json!({"newPassword": word, "card": card, "lines": [1]});
+        assert_eq!(said[0]["json"], order, "{listed:#}");
+        let form = format!("user%5Bpassword%5D={word}&colour=red");
+        assert_eq!(said[1]["text"], form, "{listed:#}");
+        assert_eq!(said[1]["url"], "http://app.test/done?token=spul:redacted");
+    }
 }

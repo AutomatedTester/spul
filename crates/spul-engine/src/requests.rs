@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use bytes::Bytes;
 use spul_daemon::engine::Sent;
 use spul_protocol::{
     protocol::RequestListParams,
@@ -11,11 +12,23 @@ use spul_protocol::{
 };
 use spul_world::{glob, network::has_request_body};
 
+/// A request by its process, its number there and its redirect count.
+type Hop = (String, String, u64);
+
+/// What requests sent.
+pub(crate) type Bodies = HashMap<Hop, Bytes>;
+
+/// The process of a page's requests.
+pub(crate) const PAGE: &str = "browser";
+
 /// The requests of `events`, a run's network events in `seq` order, that
-/// `params` asks for. `read` reads a stored body.
+/// `params` asks for. `live` is what a session that still lasts knows better
+/// than its run: what a page sent that the run may not have yet, and what was
+/// sent before its secrets were taken out. `read` reads a stored body.
 pub(crate) fn list(
     events: Vec<Event>,
     params: &RequestListParams,
+    mut live: Bodies,
     read: impl Fn(&str) -> ToolResult<Vec<u8>>,
 ) -> ToolResult<Vec<Sent>> {
     let fits = |body: &NetworkBody| {
@@ -24,7 +37,7 @@ pub(crate) fn list(
         method.map_or(true, |m| m.eq_ignore_ascii_case(&body.method))
             && url.map_or(true, |glob| glob::matches(glob, &body.url))
     };
-    let mut all: Vec<(Sent, Option<String>)> = Vec::new();
+    let mut all: Vec<(Sent, Option<String>, Hop)> = Vec::new();
     // A process numbers its own requests, and each hop of a redirect has the
     // number of the first.
     let mut places = HashMap::new();
@@ -37,6 +50,7 @@ pub(crate) fn list(
         let process = event.origin.map(|o| o.process);
         let hop = body.redirect_count.unwrap_or(0);
         let key = (process.clone(), body.request.clone(), hop);
+        let named = process.clone().unwrap_or_else(|| PAGE.to_owned());
         let place = *places.entry(key).or_insert_with(|| {
             let sent = Sent {
                 seq: event.seq,
@@ -49,10 +63,10 @@ pub(crate) fn list(
                 body: None,
                 unread: false,
             };
-            all.push((sent, None));
+            all.push((sent, None, (named, body.request.clone(), hop)));
             all.len() - 1
         });
-        let (sent, stored) = &mut all[place];
+        let (sent, stored, _) = &mut all[place];
         sent.phase = body.phase;
         sent.status = body.status;
         sent.answered_by = body.answered_by;
@@ -60,15 +74,18 @@ pub(crate) fn list(
             *stored = body.request_body;
         }
     }
-    let sent = all.into_iter().map(|(mut sent, stored)| {
-        match stored {
-            Some(hash) => sent.body = Some(read(&hash)?).filter(|b| !b.is_empty()),
+    let sent = all.into_iter().map(|(mut sent, stored, hop)| {
+        let from_page = hop.0 == PAGE;
+        let known = match (live.remove(&hop), stored) {
+            (Some(body), _) => Some(Vec::from(body)),
+            (None, Some(hash)) => Some(read(&hash)?),
+            (None, None) => None,
+        };
+        match known {
+            Some(body) => sent.body = Some(body).filter(|b| !b.is_empty()),
             // The world has every body that goes between services. Of a page's,
             // the run says when it has one, if only an empty one.
-            None => {
-                let from_page = matches!(sent.process.as_deref(), None | Some("browser"));
-                sent.unread = from_page && has_request_body(&sent.method);
-            }
+            None => sent.unread = from_page && has_request_body(&sent.method),
         }
         Ok(sent)
     });
@@ -100,7 +117,10 @@ mod tests {
 
     fn of(events: Vec<Event>) -> Vec<Sent> {
         let params = serde_json::from_value(json!({"run": "r"})).unwrap();
-        list(events, &params, |hash| Ok(hash.as_bytes().to_vec())).unwrap()
+        list(events, &params, HashMap::new(), |hash| {
+            Ok(hash.as_bytes().to_vec())
+        })
+        .unwrap()
     }
 
     #[test]
@@ -121,6 +141,29 @@ mod tests {
             (4, "http://shop/c", NetworkPhase::Request),
         ];
         assert_eq!(listed, want);
+    }
+
+    #[test]
+    fn what_the_session_knows_comes_before_what_the_run_has() {
+        let mut stored = step("request", "1", 0, "POST", "/");
+        stored["request_body"] = json!("sha256:x");
+        let events = vec![
+            event(1, "service:shop", stored),
+            event(2, "browser", step("request", "1", 0, "POST", "/")),
+            event(3, "browser", step("request", "1", 1, "POST", "/")),
+        ];
+        let live = [
+            ("service:shop", 0, "word"),
+            (PAGE, 0, "sent"),
+            (PAGE, 1, ""),
+        ];
+        let live = live
+            .map(|(from, hop, body)| ((from.to_owned(), "1".to_owned(), hop), Bytes::from(body)));
+        let params = serde_json::from_value(json!({"run": "r"})).unwrap();
+        let listed = list(events, &params, live.into(), |_| unreachable!()).unwrap();
+        let listed: Vec<_> = listed.into_iter().map(|s| (s.unread, s.body)).collect();
+        let body = |text: &str| (false, Some(text.as_bytes().to_vec()));
+        assert_eq!(listed, [body("word"), body("sent"), (false, None)]);
     }
 
     #[test]

@@ -22,6 +22,7 @@ spul-world.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+bytes = "1"
 toml = "1"
 tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
 

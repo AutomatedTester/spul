@@ -414,18 +414,20 @@ impl Check {
             };
             let hangs = now.is_none();
             if let Some(broken) = broken {
+                let answered = Redactor::of(self.world.as_ref());
                 checked.findings.push(ContractFinding {
                     tape: held.path.clone(),
                     entry: at as u64,
                     side: ExchangeSide::Response,
                     line: format!("{} {path}: {broken}", request.method),
                     recorded: self.kept(
+                        &answered,
                         &entry.response.body,
                         entry.response.encoding,
                         &entry.response.headers,
                     )?,
                     actual: match &now {
-                        Some(now) => self.kept(&now.body, now.encoding, &now.headers)?,
+                        Some(now) => self.kept(&answered, &now.body, now.encoding, &now.headers)?,
                         None => None,
                     },
                 });
@@ -466,13 +468,19 @@ impl Check {
             let like = held.tape.entries.iter().map(|e| &e.request);
             let mut like = like.filter(|r| r.method == recorded.method && r.url == recorded.url);
             if !like.any(|r| drift::shows(r, &now)) {
+                let sent = Redactor::of_sent(self.world.as_ref());
                 checked.findings.push(ContractFinding {
                     tape: held.path.clone(),
                     entry: entry as u64,
                     side: ExchangeSide::Request,
                     line: format!("{} {}: {broken}", now.method, now.url),
-                    recorded: self.kept(&recorded.body, recorded.encoding, &recorded.headers)?,
-                    actual: self.kept(&now.body, now.encoding, &now.headers)?,
+                    recorded: self.kept(
+                        &sent,
+                        &recorded.body,
+                        recorded.encoding,
+                        &recorded.headers,
+                    )?,
+                    actual: self.kept(&sent, &now.body, now.encoding, &now.headers)?,
                 });
             }
         }
@@ -498,9 +506,11 @@ impl Check {
         Ok(refused.is_none())
     }
 
-    /// Keeps a body as a blob, unless it is empty.
+    /// Keeps a body as a blob, without what `redactor` hides, unless it is
+    /// empty.
     fn kept(
         &self,
+        redactor: &Redactor,
         body: &Option<String>,
         encoding: Option<BodyEncoding>,
         headers: &Option<TapeHeaders>,
@@ -509,7 +519,6 @@ impl Check {
         if body.is_empty() {
             return Ok(None);
         }
-        let redactor = Redactor::of(self.world.as_ref());
         let body = redactor.body(&body, content_type(headers));
         let Hash(hash) = self.store.blobs().put(&body)?;
         Ok(Some(hash))
