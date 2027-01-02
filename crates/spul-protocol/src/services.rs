@@ -31,8 +31,10 @@ pub struct Service {
     /// runner: each a program and its arguments, run as `start` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<Vec<Vec<String>>>,
-    /// The port it listens on (1 or more); Spul also sets `PORT`.
-    pub port: u16,
+    /// The one port it can listen on (1 or more). When absent, each session
+    /// gives it a free one, as `PORT` and wherever its table has `${port}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     /// A path Spul polls with `GET` until it answers 2xx, for a service
     /// without a probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,7 +258,7 @@ mod tests {
             dir: None,
             runtime: Runtime::Node,
             workers: None,
-            port: 4001,
+            port: Some(4001),
             ready: None,
             env: None,
             database: None,

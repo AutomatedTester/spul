@@ -43,8 +43,8 @@ migrations = "examples/checkout/db/migrations"
 
 A service (`Service`) says how to start it (`start`, a program and its
 arguments run without a shell in `dir`), what it runs on (`runtime`), the
-port it listens on, the database it uses, its declared periodic work,
-whether it carries a probe and the workers that run beside it.
+port it listens on if that is fixed, the database it uses, its declared
+periodic work, whether it carries a probe and the workers that run beside it.
 
 | Field | Default | Means |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ whether it carries a probe and the workers that run beside it.
 | `dir` | the directory of `spul.toml` | Where `start` runs. |
 | `runtime` | required | `node`, `python`, `ruby` or `other`: which probe Spul loads. |
 | `workers` | none | Processes of the service that run beside `start`, such as a job runner (below). |
-| `port` | required | The port it listens on; Spul also sets `PORT`. |
+| `port` | a free one in each session | The one port it can listen on ([below](#the-port-a-service-listens-on)). |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
 | `env` | none | Extra environment variables. A value can hold the address of a service or a database ([below](#the-names-an-app-has-for-an-address)). |
 | `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI`, by its engine, unless it says otherwise. |
@@ -79,6 +79,41 @@ a service outside the slice is answered by the world from fixtures and
 tapes, exactly as a client's request is, so a test can run against one
 service with its neighbours taped. Which slice a test runs against is part
 of its world.
+
+### The port a service listens on
+
+Each session gives a service a free port, so that sessions can run at the
+same time. An app takes it from wherever it takes its port now:
+
+| The app has its port from | The table says |
+| --- | --- |
+| `PORT` | nothing |
+| another variable | `env = { APP_PORT = "${port}" }` |
+| its command | `start = [".venv/bin/python", "-m", "uvicorn", "shop:app", "--port", "${port}"]` |
+| its own code or configuration | `port = 3000`, the same one |
+
+`${port}` is the service's port in the arguments of `start` and of each of
+`workers`, and in the values of `env`, as often as it is there. Any other
+`${...}` in an argument reaches the program as it is written.
+
+With `port`, sessions that run the service take turns: one that starts while
+another has the port waits until that one has ended. A session of the same
+test would wait for itself, so it is a tool error, as is a second session of
+no test. So is one that would have to wait while another session of its test
+has a port, and a port that a program of no session has. Other services of the slice can have free ports.
+
+A test never needs the port. The page and `http.send` reach a service by its
+name, `http://<service>/`, in every session, and that is the address its
+cookies and storage are kept under. A service with no `port` hears that name
+as the `Host` of each request that comes through the world, whoever sent it;
+one with a `port` hears `localhost:<port>` from other services and `http.send`.
+
+What a session's addresses are is no part of what a test did. So where a run
+or a tape would have `localhost`, `127.0.0.1` or `[::1]` with a port that the
+session chose, it has the service's name in their place: a page with a link to
+`http://localhost:23041/reset` is recorded with `http://shop/reset`, and a test
+reads that in the answer to `http.send`, as in `request.list`. What the app and
+its page receive is never changed, and a port with no host before it stays.
 
 ### Workers
 
@@ -400,7 +435,7 @@ database of the service sets them too:
 
 | Variable | Value |
 | --- | --- |
-| `PORT` | The service's `port`. |
+| `PORT` | The port it is to listen on ([above](#the-port-a-service-listens-on)). |
 | `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI` | The URL of each database it names, or the form its `url` gives, in that database's `variable` where it has one, and each variable of its `also`. |
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |

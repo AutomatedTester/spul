@@ -260,7 +260,7 @@ impl Repo<'_> {
 /// listens, nor how Spul asks whether it is ready.
 fn answering(service: &Service) -> Service {
     Service {
-        port: 1,
+        port: Some(1),
         ready: None,
         ..service.clone()
     }
