@@ -288,7 +288,8 @@ settings.
 
 ## Your reports
 
-`spul test` prints a line for each test, with the reason when it fails.
+`spul test` prints a line for each test that passes. Those that fail come last, each with
+its file and line, the reason, and what the test printed.
 `spul test run --selection all --json` gives the same as JSON. `spul view` shows each
 step of a run, with its screenshot, network and logs.
 

@@ -11,21 +11,27 @@ assertion that failed, which is often far from the cause.
 
 ## Steps
 
-1. **Find the run.** The `{{field test.run items.reason}}` of the test's item
-   names it: `first divergence from <baseline> in run <run>`. Without a
-   result yet, `{{call test.run {"selection": "affected"}}}`. When the reason
-   names no run, the test has no timeline, as a unit test or a build has none:
-   the reason is the failure, so work from that and leave the steps below.
-2. **Find what to compare it with.** The reason names the baseline too. If it
-   says that the run "has no accepted baseline", the test has not passed here
-   before. For a test that passed before your change, make a baseline: undo the
+1. **Find the run.** For a test that failed, the
+   `{{field test.run items.details.run}}` of its item, with
+   `{{field test.run items.details.at}}` the line that failed. For one that
+   passed with a reason, `{{field test.run items.reason}}` names it:
+   `first divergence from <baseline> in run <run>`. Without a result yet,
+   `{{call test.run {"selection": "affected"}}}`. When an item names no run,
+   the test has no timeline, as a unit test or a build has none: the reason is
+   the failure, so work from that and leave the steps below.
+2. **Find what to compare it with.** The reason names the baseline, and
+   `{{field test.run items.details.changed.baseline}}` has it for a test that
+   failed: the last run that passed. Without one, the test has not passed on
+   this code before. For a test that passed before your change, make a baseline: undo the
    change (or check out the commit before it),
    `{{call test.run {"selection": "all", "filter": "<target>"}}}`, put the
    change back, `{{call test.run {"selection": "affected"}}}`, and take the run
    and the baseline it names.
 
-   If the test is new, read the run itself, as in step 5, and say that you had
-   nothing to compare it with.
+   If the test is new, look at `{{field test.run items.details.candidates}}`
+   first: what is closest on the page to the element it did not find. Then
+   read the run itself, as in step 5, and say that you had nothing to compare
+   it with.
 3. **Ask where they part.**
    `{{call timeline.diverge {"run": "<run>", "baseline": "<baseline>"}}}`.
    - `{{field timeline.diverge first.line}}` says it in one line.

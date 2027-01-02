@@ -34,6 +34,15 @@ not in the state the test expects.
 
 ## Fix
 
+- Look at what `spul test` lists as closest on the page. Each is written as your
+  test would write it, so you can paste it after `session.app.`:
+
+  ```text
+  No button is called "Pay".
+  Closest on the page:
+    button("Pay now")
+  ```
+
 - See what is on the page, with the role and name of each element:
 
   ```sh

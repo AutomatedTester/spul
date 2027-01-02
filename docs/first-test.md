@@ -60,16 +60,46 @@ test("a tap adds one", async (session) => {
 
 ## Break it
 
-Change the app so that the button adds two, and run `npx spul test` again. The
-end of the line for that test says what happened:
+Change the app so that the button adds two, and run `npx spul test` again. What
+failed comes last:
 
 ```text
-event 19 (tree): tree.children[4].name is "Count is 2"; the baseline r-1a2c1aeb1b9p2ef1-3 had "Count is 1" at event 19
+✗ fail my-app::a tap adds one
+  e2e/counter.test.ts:6
+
+  > 6 | await expect(session.app.button("Count is 1")).toBeVisible();
+
+  No button is called "Count is 1".
+
+  First divergence from r-1a2c1aeb1b9p2ef1-3 in run r-1a2c1b07d41p3a52-3:
+    event 19 (tree): tree.children[4].name
+    - was "Count is 1"
+    + now "Count is 2"
+
+  See it: npx spul view (the run is r-1a2c1b07d41p3a52-3)
+
+more: spul explain element-not-found
+test fail: 1 failed, 1 passed in 2.9 s (r-1a2c1b07d41p3a52-1)
 ```
 
 Spul compares the run with the last one that passed, and names the first thing
 that differs. To see each step, run `npx spul view`, open the address it prints,
-and choose the run that the line names.
+and choose the run that the test names.
+
+A test that has never passed has nothing to compare with. When it looks for
+something that is not there, Spul lists what is closest on the page, as you would
+write it in the test:
+
+```text
+  No button is called "Add to baskett".
+  Closest on the page: 2 buttons called "Add to basket"
+    listitem("Oak board").button("Add to basket")
+    listitem("Mug").button("Add to basket")
+```
+
+What the test printed with `console.log` is there too. In a terminal, what failed
+is red, what passed is green, and what Spul could not tell is yellow. Set `NO_COLOR=1`
+to have no colours.
 
 ## When the app calls something else
 

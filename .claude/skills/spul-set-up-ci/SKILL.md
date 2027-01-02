@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:b8e35e141c6a3015b71c0336b70a8c9f1fb9d73859160e8e549a6f159aee0b04
+# spul:generated sha256:9b1b77bba11cd0c024b66a39da8099eeade21fabbe4b822a32865039a7379a0e
 name: spul-set-up-ci
 description: "Write a GitHub Actions workflow that builds and tests a project with Spul, and show that it passes and that it fails when the app breaks. Use when a person asks to run Spul in CI, or when a Spul workflow lacks what the project now needs."
 license: Apache-2.0
@@ -95,7 +95,7 @@ and keeps the recording of a run that failed.
 
 5. **Break the app in the clone.** Change something there that a test in the
    browser looks for, commit it, and run `npx spul ci` again. It must exit
-   with 1, and that test's line must have a "first divergence". A test that opens
+   with 1, and what it prints of that test must have a "First divergence". A test that opens
    no session never has one. If no test opens the app, exit code 1 is enough: say so.
    Then delete the clone.
 
@@ -122,16 +122,16 @@ A browser needs no step.
 
 ## Reading a failure in CI
 
-A test's line in the log has its first divergence. To see more, download the
-recording in the project, copy it in and open the live view:
+The log ends with each test that failed: its line, what it did not find, and its
+first divergence. To see more, download the recording in the project, copy it in and open the live view:
 
 ```sh
 gh run download <id> --name spul-recording --dir spul-recording
 mkdir -p target/spul && cp -R spul-recording/. target/spul/ && rm -r spul-recording
 ```
 
-Then `spul view`, or spul-read-divergence with the run its
-line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
+Then `spul view`, or spul-read-divergence with the run it
+names. Exit code 3 means that Spul could not tell, which is no failure of the app.
 
 ## Never
 

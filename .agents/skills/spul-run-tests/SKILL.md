@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:71fcb8c3fa00c164844060f368e7ab003ce1b97c34aac45c94f95872fdab962f
+# spul:generated sha256:05828cabc926f6bb6837d8edfd11cf181597d151375e7f22320267d08623ae24
 name: spul-run-tests
 description: "Builds and tests a project through Spul and reads the outcome. Use whenever you would run a build or any test in a repository that uses Spul, and when Spul answers with a tool error."
 license: Apache-2.0
@@ -37,7 +37,9 @@ its mind.
    `outcome` alone: it is a fail when one test failed, even
    if others could not run.
 5. **Find each failure's cause.** Use spul-read-divergence before
-   you change any code. A test that passed with a reason needs it too.
+   you change any code. A test that passed with a reason needs it too. Its
+   `items.details` has the line of the test, what is closest
+   on the page to what it did not find, and what it printed.
 6. **Clear what kept a test from running.** For each item that Spul could
    not tell, its reason names what is missing, such as a service that did not
    start or a browser that is not installed. Put that right if it is yours to

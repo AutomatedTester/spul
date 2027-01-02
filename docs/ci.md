@@ -83,10 +83,25 @@ A pull request from a fork works too, as the workflow uses no secrets.
 
 ## When it fails
 
-The end of the log has a line for each test:
+The log ends with each test that failed, and how many of each there were:
 
 ```text
-fail       app::a tap adds one: nothing matches {"role":"button","name":"Count is 1"}; first divergence from r-1a2c2c23c3dp72d6-4 in run r-1a2c2c2653ap7889-4: event 19 (tree): tree.children[4].name is "Count is 2"; the baseline r-1a2c2c23c3dp72d6-4 had "Count is 1" at event 19
+✗ fail app::a tap adds one
+  e2e/counter.test.ts:6
+
+  > 6 | await expect(session.app.button("Count is 1")).toBeVisible();
+
+  No button is called "Count is 1".
+
+  First divergence from r-1a2c2c23c3dp72d6-4 in run r-1a2c2c2653ap7889-4:
+    event 19 (tree): tree.children[4].name
+    - was "Count is 1"
+    + now "Count is 2"
+
+  See it: npx spul view (the run is r-1a2c2c2653ap7889-4)
+
+more: spul explain element-not-found
+test fail: 1 failed, 1 passed in 2.9 s (r-1a2c2c2653ap7889-1)
 ```
 
 Often that is enough. To see each step of the run, open the recording on your
@@ -101,7 +116,7 @@ rm -r spul-recording
 npx spul view
 ```
 
-Open the address it prints, and choose the run that the line names. It has the
+Open the address it prints, and choose the run that the test names. It has the
 page, the network and what each service did at every step. The run it was
 compared with is there as well.
 

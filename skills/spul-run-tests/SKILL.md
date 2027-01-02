@@ -34,7 +34,9 @@ its mind.
    `{{field test.run outcome}}` alone: it is a fail when one test failed, even
    if others could not run.
 5. **Find each failure's cause.** Use {{skill spul-read-divergence}} before
-   you change any code. A test that passed with a reason needs it too.
+   you change any code. A test that passed with a reason needs it too. Its
+   `{{field test.run items.details}}` has the line of the test, what is closest
+   on the page to what it did not find, and what it printed.
 6. **Clear what kept a test from running.** For each item that Spul could
    not tell, its reason names what is missing, such as a service that did not
    start or a browser that is not installed. Put that right if it is yours to

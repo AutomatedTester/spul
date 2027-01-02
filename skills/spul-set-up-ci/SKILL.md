@@ -92,7 +92,7 @@ and keeps the recording of a run that failed.
 
 5. **Break the app in the clone.** Change something there that a test in the
    browser looks for, commit it, and run `npx {{command ci}}` again. It must exit
-   with 1, and that test's line must have a "first divergence". A test that opens
+   with 1, and what it prints of that test must have a "First divergence". A test that opens
    no session never has one. If no test opens the app, exit code 1 is enough: say so.
    Then delete the clone.
 
@@ -119,16 +119,16 @@ A browser needs no step.
 
 ## Reading a failure in CI
 
-A test's line in the log has its first divergence. To see more, download the
-recording in the project, copy it in and open the live view:
+The log ends with each test that failed: its line, what it did not find, and its
+first divergence. To see more, download the recording in the project, copy it in and open the live view:
 
 ```sh
 gh run download <id> --name spul-recording --dir spul-recording
 mkdir -p target/spul && cp -R spul-recording/. target/spul/ && rm -r spul-recording
 ```
 
-Then `{{command view}}`, or {{skill spul-read-divergence}} with the run its
-line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
+Then `{{command view}}`, or {{skill spul-read-divergence}} with the run it
+names. Exit code 3 means that Spul could not tell, which is no failure of the app.
 
 ## Never
 

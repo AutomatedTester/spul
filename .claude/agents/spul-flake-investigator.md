@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:a469f4b920652644bb5dc1a8620e8255c4a517193d424107624203197e3d7168
+# spul:generated sha256:0fc9eb0cb4e584103808d3e8876f299ffad8e3c3766b87b4800abe5bf5a11071
 name: spul-flake-investigator
 description: "Says why a test's run changed when nothing it depends on did, and proves it, without changing code. Use when a test passes and fails on the same code, or when Spul reports undeclared nondeterminism. Give it the run, or the test's name."
 tools: Read, Grep, Glob, mcp__spul-flake-investigator__timeline_diverge, mcp__spul-flake-investigator__timeline_query, mcp__spul-flake-investigator__handle_read, mcp__spul-flake-investigator__session_fork, mcp__spul-flake-investigator__app_open, mcp__spul-flake-investigator__act_perform, mcp__spul-flake-investigator__http_send, mcp__spul-flake-investigator__component_mount, mcp__spul-flake-investigator__tree_get, mcp__spul-flake-investigator__session_end
@@ -92,21 +92,27 @@ assertion that failed, which is often far from the cause.
 
 ## Steps
 
-1. **Find the run.** The `items.reason` of the test's item
-   names it: `first divergence from <baseline> in run <run>`. Without a
-   result yet, `test_run {"selection":"affected"}`. When the reason
-   names no run, the test has no timeline, as a unit test or a build has none:
-   the reason is the failure, so work from that and leave the steps below.
-2. **Find what to compare it with.** The reason names the baseline too. If it
-   says that the run "has no accepted baseline", the test has not passed here
-   before. For a test that passed before your change, make a baseline: undo the
+1. **Find the run.** For a test that failed, the
+   `items.details.run` of its item, with
+   `items.details.at` the line that failed. For one that
+   passed with a reason, `items.reason` names it:
+   `first divergence from <baseline> in run <run>`. Without a result yet,
+   `test_run {"selection":"affected"}`. When an item names no run,
+   the test has no timeline, as a unit test or a build has none: the reason is
+   the failure, so work from that and leave the steps below.
+2. **Find what to compare it with.** The reason names the baseline, and
+   `items.details.changed.baseline` has it for a test that
+   failed: the last run that passed. Without one, the test has not passed on
+   this code before. For a test that passed before your change, make a baseline: undo the
    change (or check out the commit before it),
    `test_run {"filter":<target>,"selection":"all"}`, put the
    change back, `test_run {"selection":"affected"}`, and take the run
    and the baseline it names.
 
-   If the test is new, read the run itself, as in step 5, and say that you had
-   nothing to compare it with.
+   If the test is new, look at `items.details.candidates`
+   first: what is closest on the page to the element it did not find. Then
+   read the run itself, as in step 5, and say that you had nothing to compare
+   it with.
 3. **Ask where they part.**
    `timeline_diverge {"baseline":<baseline>,"run":<run>}`.
    - `first.line` says it in one line.
