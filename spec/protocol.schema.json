@@ -933,9 +933,13 @@
         "key": { "description": "What press presses: a character, such as a, or the name that KeyboardEvent.key has for a key, such as Escape, Enter, Tab or ArrowDown. Modifiers go before it, each with a +, as in Shift+Tab: Shift, Control, Alt, Meta, and ControlOrMeta, which is Meta on macOS and Control elsewhere. Space is the space bar. A letter after Shift is its capital, and any other character is itself: name !, and not Shift+1. A name that is no key fails with invalid_params. With locator, that element has to have the focus, or be one that text is typed into, which is pressed first to give it the focus.", "type": "string", "minLength": 1 },
         "files": { "description": "The files that upload picks, by their paths from the root of the repository, with / between the parts. An absolute path works too. A file that is not there, or is outside the repository, fails with invalid_params.", "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
         "to": { "description": "Where drag lets go of what locator finds: the middle of this element. Both have to fit in the viewport at once.", "$ref": "#/$defs/Locator" },
+        "times": { "description": "How many times tap presses and releases: 2 is a double click. 1 if left out.", "enum": [1, 2] },
+        "button": { "description": "The mouse button that tap presses: right is the one that opens a menu. left if left out.", "enum": ["left", "right"] },
+        "holding": { "description": "The keys that tap holds down as it presses, by the names that press has for its modifiers. They go down first, in this order, and come up last.", "type": "array", "items": { "enum": ["Shift", "Control", "Alt", "Meta", "ControlOrMeta"] }, "minItems": 1, "uniqueItems": true },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "allOf": [
+        { "if": { "properties": { "intent": { "const": "tap" } } }, "then": true, "else": { "properties": { "times": false, "button": false, "holding": false } } },
         { "if": { "properties": { "intent": { "const": "press" } } }, "then": { "required": ["key"] }, "else": { "required": ["locator"], "properties": { "key": false } } },
         { "if": { "properties": { "intent": { "const": "upload" } } }, "then": { "required": ["files"] }, "else": { "properties": { "files": false } } },
         { "if": { "properties": { "intent": { "const": "drag" } } }, "then": { "required": ["to"] }, "else": { "properties": { "to": false } } }
