@@ -1,4 +1,4 @@
-//! A daemon-owned headless browser, driven over WebDriver BiDi.
+//! A daemon-owned browser, headless unless a person wants to watch, driven over WebDriver BiDi.
 //!
 //! Spul drives three browsers, chosen by [`BrowserKind`]:
 //!
@@ -278,6 +278,40 @@ impl BrowserKind {
         }
     }
 
+    /// The same for a browser with a window, whose page is `page` pixels wide
+    /// and high: as large as it is without one unless the session's device
+    /// says otherwise, so that the app is laid out the same.
+    ///
+    /// Chrome stops drawing a page that another window covers, which would
+    /// then never settle.
+    fn own_args_with_window(self, page: Option<(u32, u32)>) -> Vec<String> {
+        // What is above the page: the tabs and the address, and in Chrome
+        // two notices.
+        const CHROME_BARS: u32 = 200;
+        const FIREFOX_BARS: u32 = 85;
+        match self {
+            Self::Chrome | Self::Edge => {
+                let (width, height) = page.unwrap_or((780, 380));
+                let height = height.saturating_add(CHROME_BARS);
+                vec![
+                    "--disable-backgrounding-occluded-windows".into(),
+                    "--disable-renderer-backgrounding".into(),
+                    format!("--window-size={width},{height}"),
+                ]
+            }
+            Self::Firefox => {
+                let (width, height) = page.unwrap_or((1366, 682));
+                let height = height.saturating_add(FIREFOX_BARS);
+                vec![
+                    "--width".into(),
+                    width.to_string(),
+                    "--height".into(),
+                    height.to_string(),
+                ]
+            }
+        }
+    }
+
     /// The WebDriver server for classic clients.
     pub(crate) fn driver_name(self) -> &'static str {
         match self {
@@ -293,6 +327,10 @@ impl fmt::Display for BrowserKind {
         f.write_str(self.name())
     }
 }
+
+/// The variable that has browsers start with a window, as `1`. The daemons
+/// that a test starts have it from the one that runs the test.
+pub const HEADED: &str = "SPUL_HEADED";
 
 /// Which browser to start, where to find it, and how to start it.
 #[derive(Debug, Clone, PartialEq)]
@@ -315,6 +353,12 @@ pub struct LaunchOptions {
     /// Hosts whose pages the browser trusts over plain `http`, as it does
     /// `localhost`: they may ask for the location, say.
     pub trusted: Vec<String>,
+    /// Whether the browser has a window that a person can watch, which needs
+    /// a screen. `SPUL_HEADED=1` asks for one.
+    pub headed: bool,
+    /// How wide and high a page in that window is, if not as it is without
+    /// one: what the session's device says.
+    pub page: Option<(u32, u32)>,
 }
 
 impl LaunchOptions {
@@ -327,6 +371,8 @@ impl LaunchOptions {
             args: Vec::new(),
             proxy: None,
             trusted: Vec::new(),
+            headed: false,
+            page: None,
         }
     }
 
@@ -339,6 +385,8 @@ impl LaunchOptions {
             args: Vec::new(),
             proxy: None,
             trusted: Vec::new(),
+            headed: false,
+            page: None,
         }
     }
 
@@ -398,6 +446,7 @@ impl LaunchOptions {
                 })
                 .unwrap_or_default()
         };
+        let headed = var(HEADED).is_some_and(|v| v == "1");
         Ok(match browser {
             BrowserKind::Chrome => Self {
                 browser,
@@ -409,6 +458,8 @@ impl LaunchOptions {
                 args: args("SPUL_CHROME_ARGS"),
                 proxy: None,
                 trusted: Vec::new(),
+                headed,
+                page: None,
             },
             BrowserKind::Edge => Self {
                 browser,
@@ -420,6 +471,8 @@ impl LaunchOptions {
                 args: args("SPUL_EDGE_ARGS"),
                 proxy: None,
                 trusted: Vec::new(),
+                headed,
+                page: None,
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -431,6 +484,8 @@ impl LaunchOptions {
                 args: args("SPUL_FIREFOX_ARGS"),
                 proxy: None,
                 trusted: Vec::new(),
+                headed,
+                page: None,
             },
         })
     }
@@ -471,8 +526,17 @@ impl LaunchOptions {
         }
     }
 
+    /// The arguments Spul always starts this browser with.
+    fn own_args(&self) -> Vec<String> {
+        if self.headed {
+            return self.browser.own_args_with_window(self.page);
+        }
+        let own = self.browser.own_args();
+        own.iter().map(|&arg| arg.to_owned()).collect()
+    }
+
     /// Adds Spul's browser settings to the capabilities of a classic new
-    /// session sent to chromedriver or geckodriver: headless, the extra
+    /// session sent to chromedriver or geckodriver: whether it has a window, the extra
     /// arguments, Spul's binary, and for Firefox the settings that keep it
     /// from starting other programs.
     pub(crate) fn apply_for_driver(&self, capabilities: &mut Value) {
@@ -508,8 +572,8 @@ impl LaunchOptions {
     }
 
     /// Adds Spul's settings to one capabilities object's browser options.
-    /// The browser is always headless: it belongs to the daemon, not to a
-    /// desktop.
+    /// The browser has no window unless one was asked for: it belongs to the
+    /// daemon, not to a desktop.
     fn extend(&self, capabilities: &mut Value, more: &[&str]) {
         if !capabilities.is_object() {
             *capabilities = json!({});
@@ -522,7 +586,7 @@ impl LaunchOptions {
             options["args"] = json!([]);
         }
         if let Some(args) = options["args"].as_array_mut() {
-            args.extend(self.browser.own_args().iter().map(|a| json!(a)));
+            args.extend(self.own_args().into_iter().map(Value::from));
             args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
             if !self.trusted.is_empty() && self.browser != BrowserKind::Firefox {
@@ -558,7 +622,7 @@ pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// A daemon-owned headless browser with one top-level browsing context.
+/// A daemon-owned browser with one top-level browsing context.
 /// Dropping it without [`Browser::close`] kills the browser and its driver.
 ///
 /// Probe messages are buffered from launch, across navigations, until
@@ -1680,7 +1744,7 @@ fn firefox_user_js(trusted: &[String]) -> String {
     prefs
 }
 
-/// Starts headless Firefox in a fresh profile with its BiDi server on a
+/// Starts Firefox in a fresh profile with its BiDi server on a
 /// port it picks, and waits until it says where it is listening.
 async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
     let binary = options
@@ -1696,7 +1760,7 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
     .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Served::start(
         Command::new(binary)
-            .arg("-headless")
+            .args(options.own_args())
             .arg("--no-remote")
             .arg("--profile")
             .arg(profile.path())
@@ -2759,6 +2823,47 @@ mod tests {
         all.extend(system::BIDI_ARGS);
         all.push("--no-sandbox");
         all.into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_browser_asked_to_be_seen_is_started_with_a_window() {
+        let launched = |headed: &'static str| {
+            let set = [("SPUL_CHROMEDRIVER", "/cd"), ("SPUL_HEADED", headed)];
+            LaunchOptions::from_vars(vars(&set), nothing_on_path).unwrap()
+        };
+        let args = |options: LaunchOptions| {
+            let mut caps = json!({});
+            options.apply_for_driver(&mut caps);
+            caps["alwaysMatch"][options.browser.options_key()]["args"].to_string()
+        };
+        let chrome = launched("1");
+        assert!(chrome.headed);
+        let seen = args(chrome);
+        assert!(!seen.contains("headless"), "{seen}");
+        // One behind another window is still drawn, or its page would stop.
+        assert!(
+            seen.contains("--disable-backgrounding-occluded-windows"),
+            "{seen}"
+        );
+        // The page is as large as it is without a window, or as asked.
+        assert!(seen.contains("--window-size=780,580"), "{seen}");
+        let sized = LaunchOptions {
+            page: Some((1280, 720)),
+            ..launched("1")
+        };
+        assert!(args(sized).contains("--window-size=1280,920"));
+        let hidden = launched("0");
+        assert!(!hidden.headed);
+        assert!(args(hidden).contains("--headless=new"));
+
+        let firefox = LaunchOptions {
+            headed: true,
+            ..firefox()
+        };
+        assert_eq!(
+            args(firefox),
+            r#"["--width","1366","--height","767","-safe-mode"]"#
+        );
     }
 
     #[test]

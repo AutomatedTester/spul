@@ -50,6 +50,13 @@ impl Signals {
     }
 }
 
+/// Whether a window can be opened. A Mac always has somewhere to put one; on
+/// the others a variable says where the screen is.
+pub(crate) fn has_screen() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    cfg!(target_os = "macos") || set("DISPLAY") || set("WAYLAND_DISPLAY")
+}
+
 /// Whether a hangup would stop this process: false when it was started
 /// with hangups ignored (`nohup`), which listening for them would undo.
 /// Read from the kernel's view of the process where there is one (Linux);

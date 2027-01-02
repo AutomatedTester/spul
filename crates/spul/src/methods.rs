@@ -358,7 +358,9 @@ enum Ended {
 async fn call(method: Method, daemon: Option<String>, params: Value, as_sent: bool) -> Ended {
     let (url, ours) = match daemon {
         Some(url) => (url, None),
-        None => match crate::in_process(crate::Limits::default()).await {
+        None => match crate::in_process(crate::Limits::default(), crate::window::Window::default())
+            .await
+        {
             Ok((url, daemon)) => (url, Some(daemon)),
             Err(failure) => return Ended::Answered(Err(failure)),
         },

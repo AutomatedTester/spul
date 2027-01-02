@@ -26,6 +26,9 @@ serde_json.workspace = true
 toml = "1"
 tempfile.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [target.'cfg(windows)'.dependencies]
 spul-process.workspace = true
 

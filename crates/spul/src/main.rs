@@ -22,6 +22,7 @@ mod system;
 mod tapes;
 mod timings;
 mod watch;
+mod window;
 
 use std::{
     collections::BTreeSet, io::Write as _, net::SocketAddr, path::Path, process::ExitCode,
@@ -69,6 +70,8 @@ enum Command {
         until_stdin_closes: bool,
         #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        window: window::Window,
     },
     /// Serve the live view of this repo's runs, including runs still going.
     View {
@@ -132,6 +135,8 @@ enum Command {
         /// separate several, and `!` before one leaves its targets out.
         #[arg(long)]
         filter: Option<String>,
+        #[command(flatten)]
+        window: window::Window,
         #[command(flatten)]
         daemon: DaemonArg,
     },
@@ -361,18 +366,25 @@ fn parse_stream(s: &str) -> Result<Stream, String> {
 /// the command runs in: the nearest directory up from here holding a
 /// `spul.toml`, or else the current directory.
 /// The engine for this repo. It keeps browsers warm between sessions, so
-/// whoever starts it shuts it down before exiting (see [`stopped`]).
+/// whoever starts it shuts it down before exiting (see [`stopped`]). It does
+/// not when they have a window: a browser with nothing to show would stay on
+/// the screen.
 fn engine() -> Result<Wired, String> {
     let root = this_repo()?;
     Wired::for_repo(&root)
-        .map(Wired::keeping_browsers_warm)
+        .map(|engine| match window::shown() {
+            true => engine,
+            false => engine.keeping_browsers_warm(),
+        })
         .map_err(|e| format!("cannot open {}: {e}", root.display()))
 }
 
 /// The daemon over [`engine`], held to `limits` and to those of the daemon
 /// whose script runs this command, if one does; the commands it runs are
 /// told both. Every daemon this binary starts is made here.
-fn daemon(limits: Limits) -> Result<Arc<Daemon>, Failure> {
+fn daemon(limits: Limits, window: window::Window) -> Result<Arc<Daemon>, Failure> {
+    window.can_open().map_err(cannot_start)?;
+    window.pass_on();
     let limits = limits
         .inherited()
         .map_err(|e| Failure::Rpc(Error::new(ErrorKind::InvalidParams, e)))?;
@@ -631,7 +643,8 @@ async fn main() -> ExitCode {
             view,
             until_stdin_closes,
             limits,
-        } => match daemon(limits) {
+            window,
+        } => match daemon(limits, window) {
             Ok(daemon) => {
                 if let Some(addr) = view {
                     let root = here_root();
@@ -647,7 +660,7 @@ async fn main() -> ExitCode {
                 // A signal is how a daemon is stopped: a clean stop, 0.
                 let mut signal = Box::pin(stopped());
                 let (code, signalled) = tokio::select! {
-                    code = serve(listen, DAEMON, daemon.clone()) => (code, false),
+                    code = serve(listen, DAEMON, window.over(daemon.clone())) => (code, false),
                     _ = &mut signal => (0, true),
                     _ = stdin_closed(), if until_stdin_closes => (0, false),
                 };
@@ -723,7 +736,7 @@ async fn main() -> ExitCode {
                     }
                     (url, None)
                 }
-                None => match in_process(limits).await {
+                None => match in_process(limits, window::Window::default()).await {
                     Ok((url, daemon)) => (url, Some(daemon)),
                     Err(failure) => return ExitCode::from(not_started(failure)),
                 },
@@ -762,8 +775,19 @@ async fn main() -> ExitCode {
             last_failed,
             affected,
             filter,
+            window,
             daemon,
         } => {
+            if window.headed && daemon.daemon.is_some() {
+                // That daemon starts the browsers, and would not hear of it.
+                Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--headed is for the daemon spul test starts, and cannot be used with \
+                         --daemon. Start that one with spul up --headed instead",
+                    )
+                    .exit();
+            }
             let selection = match (affected, last_failed) {
                 (true, _) => "affected",
                 (_, true) => "failed",
@@ -787,7 +811,7 @@ async fn main() -> ExitCode {
             if let Some(f) = filter {
                 params["filter"] = json!(f);
             }
-            client_run(daemon, |mut c| async move {
+            client_run_in(daemon, window, |mut c| async move {
                 run(&mut c, "test", Method::TestRun, params).await
             })
             .await
@@ -913,9 +937,19 @@ where
     F: FnOnce(Client) -> Fut,
     Fut: std::future::Future<Output = Result<u8, Failure>>,
 {
+    client_run_in(daemon, window::Window::default(), body).await
+}
+
+/// The same, where a daemon started in this process shows its browsers as
+/// `window` says.
+async fn client_run_in<F, Fut>(daemon: DaemonArg, window: window::Window, body: F) -> u8
+where
+    F: FnOnce(Client) -> Fut,
+    Fut: std::future::Future<Output = Result<u8, Failure>>,
+{
     let (url, ours) = match daemon.daemon {
         Some(url) => (url, None),
-        None => match in_process(Limits::default()).await {
+        None => match in_process(Limits::default(), window).await {
             Ok((url, daemon)) => (url, Some(daemon)),
             Err(failure) => return not_started(failure),
         },
@@ -948,8 +982,11 @@ where
 
 /// Starts a daemon on a free local port for the life of this process.
 /// Gives its URL, and the daemon to shut down before the process exits.
-async fn in_process(limits: Limits) -> Result<(String, Arc<Daemon>), Failure> {
-    let daemon = daemon(limits)?;
+async fn in_process(
+    limits: Limits,
+    window: window::Window,
+) -> Result<(String, Arc<Daemon>), Failure> {
+    let daemon = daemon(limits, window)?;
     let bound = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .and_then(|listener| Ok((listener.local_addr()?, listener)));
@@ -957,7 +994,7 @@ async fn in_process(limits: Limits) -> Result<(String, Arc<Daemon>), Failure> {
     tell_scripts(addr);
     tokio::spawn(spul_daemon::serve(
         listener,
-        spul_engine::timed::timed(daemon.clone()),
+        spul_engine::timed::timed(window.over(daemon.clone())),
     ));
     Ok((format!("ws://{addr}"), daemon))
 }
@@ -972,7 +1009,7 @@ async fn first_test(root: &Path, first: first_test::FirstTest) -> u8 {
         record_tapes: false,
     };
     let mut code = 0;
-    let seen = match in_process(limits).await {
+    let seen = match in_process(limits, window::Window::default()).await {
         Ok((url, daemon)) => {
             let seen = tokio::select! {
                 seen = first.look(&url) => seen,
