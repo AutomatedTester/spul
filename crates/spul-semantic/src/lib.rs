@@ -12,12 +12,14 @@
 //!   `readonly`, `required`, `invalid`;
 //! - actions: `press` (tap or choose) and `type` (accepts text).
 
+mod closest;
 mod diff;
 mod frames;
 mod resolve;
 mod store;
 pub mod web;
 
+pub use closest::closest;
 pub use diff::diff_trees;
 pub use frames::is_page;
 pub use resolve::{check, matching, name_matches, resolve, Resolution};

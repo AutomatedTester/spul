@@ -898,6 +898,7 @@ fn resolve_one<'t>(
             format!("nothing matches {}", describe_locator(locator)),
         )
         .with_code(ErrorCode::ElementNotFound)
+        .with_candidates(spul_semantic::closest(root, locator))
         .with_next(look_at_tree(session))),
         Resolution::Ambiguous(candidates) => Err(Error::new(
             ErrorKind::Ambiguous,
@@ -1611,6 +1612,8 @@ mod tests {
         assert_eq!(err.data.error_code.as_deref(), Some("element-not-found"));
         assert!(err.message.contains("Cancel"), "{}", err.message);
         assert_eq!(err.data.next[0].method, Method::TreeGet);
+        let closest: Vec<_> = err.data.candidates.iter().map(|c| &c.locator).collect();
+        assert_eq!(closest, [&by_role_name("button", "Pay")]);
         assert!(p.inputs().is_empty());
     }
 

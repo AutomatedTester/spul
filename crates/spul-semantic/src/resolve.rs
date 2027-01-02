@@ -82,7 +82,7 @@ fn unread(node: &Node) -> Option<&Node> {
     node.children.iter().find_map(unread)
 }
 
-fn hidden(node: &Node) -> bool {
+pub(crate) fn hidden(node: &Node) -> bool {
     node.states.iter().any(|s| s == "hidden")
 }
 
@@ -136,7 +136,7 @@ fn collect<'a>(
     ancestors.pop();
 }
 
-fn matches(node: &Node, ancestors: &[&Node], locator: &Locator) -> bool {
+pub(crate) fn matches(node: &Node, ancestors: &[&Node], locator: &Locator) -> bool {
     if !matches_self(node, locator) {
         return false;
     }
@@ -203,7 +203,7 @@ fn picks(tree: &Node, locator: &Locator, target: &Node) -> bool {
 
 /// The shortest locator that picks `node` alone: its own role and name, then
 /// with one ancestor (nearest first), then with two, then its handle.
-fn separating(tree: &Node, node: &Node, ancestors: &[&Node]) -> Locator {
+pub(crate) fn separating(tree: &Node, node: &Node, ancestors: &[&Node]) -> Locator {
     let own = describe(node);
     if picks(tree, &own, node) {
         return own;
