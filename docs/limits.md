@@ -67,9 +67,10 @@ and where, is in [Supported frameworks](frameworks.md).
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page
   makes, or that the server sends as an attachment, works in both browsers.
-- **A download from a new tab** is recorded, and no action waits for it. An
-  action that saves several files of one name at once is a tool error in Chrome,
-  which writes each over the last.
+- **Several files at once.** An action that opens several new tabs, each for a
+  file, waits for the last one's alone; the others are recorded. One that saves
+  several files of one name is a tool error in Chrome, which writes each over the
+  last.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
@@ -89,6 +90,16 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
   page of `www.shop.com`, when a transform or `zoom` changes its size or that of
   a frame around it. A tap, a hover or a scroll there is a tool error.
+- **Tabs.** A test goes with the app into a tab or a window it opens, and back when
+  that closes: `session.lifecycle({ event: "close_tab" })` closes it. It cannot
+  switch between tabs that stay open, or see a link lead into one that is open
+  already.
+- **New tabs without an opener, in Chrome**, which is what `target="_blank"` opens
+  unless the link has `rel="opener"`. Chrome often runs the page's scripts before
+  Spul's there. Spul then cannot tell what the page is at, and the action ends in a
+  tool error. Firefox does not do this.
+- **PDFs in Firefox.** A link to one ends in a tool error, as Spul cannot tell that
+  Firefox's own viewer has loaded.
 - **Going back and forward, and being offline, work. Other events around the app
   do not yet**, such as going to the background or getting a push message.
 - **A service worker or shared worker may still reach the network** of an app that

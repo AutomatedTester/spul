@@ -93,6 +93,12 @@ pub(crate) async fn perform(
     let mut scrolled_from: Option<Bounds> = None;
     let mut tried: Vec<(f64, f64)> = Vec::new();
     let mut wheels = 0;
+    // A tab the app has opened since is what a person looks at.
+    if actor.follow(None).await? {
+        if let Some(beside) = actor.beside {
+            beside.settle().await?;
+        }
+    }
     // A page that is shown again may change, and must not do so between
     // aiming and pressing.
     if actor.app.show().await? {
@@ -369,12 +375,21 @@ pub(crate) async fn perform(
         // Scroll already settled after each wheel turn.
         Intent::Scroll | Intent::Drag => false,
     };
-
+    // The action goes on in the tab it opened.
+    let mut followed = actor.follow(Some(&cause)).await?;
+    let look = match actor.tree.look().await {
+        // It closed since.
+        Err(_) if actor.follow(Some(&cause)).await? => {
+            followed = true;
+            actor.tree.look().await
+        }
+        look => look,
+    };
     let Look {
         document,
         version: to_version,
         root: after,
-    } = actor.tree.look().await?;
+    } = look?;
     let (first_document, from_version, before) =
         first.expect("the loop takes at least one snapshot");
     let unticked = match params.intent {
@@ -384,7 +399,7 @@ pub(crate) async fn perform(
         }
         _ => None,
     };
-    let diff = if navigated || document != first_document {
+    let diff = if navigated || followed || document != first_document {
         // A new page: its probe numbered its nodes afresh, so ids shared
         // with the last page mean nothing. The whole new tree, alone.
         TreeDiff {
@@ -747,11 +762,19 @@ pub(crate) async fn perform_and_settle(
     cause: &str,
 ) -> ActResult<Settled> {
     let marks = actor.app.marks(&input);
+    let screen = actor.app.screen();
     let performed = actor.app.input(input).await;
     let settled = settle_and_log(actor, marks, Some(cause)).await;
     match performed {
         Ok(()) => settled,
-        Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
+        // The page took it, and went before the browser had said so.
+        Err(_)
+            if settled
+                .as_ref()
+                .is_ok_and(|s| s.navigated || actor.app.screen() != screen) =>
+        {
+            settled
+        }
         Err(failed) => Err(failed.into()),
     }
 }

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CLICK_AFTER_TOUCH_MS,
+import { trackHydration } from "../src/hydration.ts";
+import {
+  CLICK_AFTER_TOUCH_MS,
   IdleTracker,
   FRAME_LOAD_MS,
   frameSender,
@@ -15,6 +17,7 @@ import { CLICK_AFTER_TOUCH_MS,
   PRELOAD_FRAMES,
   RUN_FRAMES,
   registerIdleHandlers,
+  OPENING_MS,
   SETTING_OFF_MS,
   STREAM_MS,
   STREAM_SILENCE_MS,
@@ -24,7 +27,7 @@ import { CLICK_AFTER_TOUCH_MS,
   type ProbeHandlers,
   type IdleMessage,
 } from "../src/idle.ts";
-import { taskQueue } from "../src/probe.ts";
+import { probeGlobal, taskQueue } from "../src/probe.ts";
 
 /** Lets queued microtasks (the tracker's re-check) run. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -184,6 +187,19 @@ function installed() {
   installIdle(w.win as never, t);
   return { ...w, t, sent };
 }
+
+test("a probe that comes after the page's scripts says that it was late", () => {
+  for (const [scripts, late] of [
+    [undefined, false],
+    [[], false],
+    [[{}], true],
+  ] as const) {
+    const { win } = fakeWindow();
+    Object.assign(win, { document: { readyState: "loading", scripts } });
+    installIdle(win as never, tracker().t);
+    assert.equal(probeGlobal(win).late, late);
+  }
+});
 
 test("a pending fetch is busy until it settles, named by method and URL", async () => {
   const p = installed();
@@ -526,9 +542,12 @@ test("a clicked link is busy until it sets off, or the page cancels it", async (
   const q = navigable();
   q.click({ defaultPrevented: true });
   q.after(0);
-  q.click({ target: "_blank" });
   await tick();
   assert.deepEqual(q.sent.at(-1), IDLE);
+  // This page goes nowhere.
+  q.click({ target: "_blank" });
+  await tick();
+  assert.deepEqual(q.sent.at(-1), OPENING);
 });
 
 test("navigation.ended ends the wait for its own URL only", async () => {
@@ -2401,4 +2420,124 @@ test("a check whose frame begins nothing waits for no other", () => {
   assert.equal(sent.at(-1)!.type, "busy");
   checks.shift()!();
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+});
+
+const OPENING = { type: "busy", reasons: ["tab"] };
+
+/** Whether what this does keeps the page busy with a tab. */
+async function opens(act: (p: ReturnType<typeof navigable>) => void, p = navigable()): Promise<boolean> {
+  await tick();
+  p.sent.length = 0;
+  act(p);
+  // What was done has been handled.
+  p.after(0);
+  await tick();
+  return p.sent.some((m) => m.type === "busy" && m.reasons.includes("tab"));
+}
+
+test("a page that opens a tab is busy until the daemon knows of it", async () => {
+  const p = navigable();
+  p.click({ target: "_blank" });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), OPENING);
+  (p.win as unknown as { __spulProbe: { handlers: Record<string, (c: unknown) => unknown> } }).__spulProbe.handlers[
+    "tab.opened"
+  ]!({ type: "tab.opened" });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("a tab that never opens is not waited for for ever", async () => {
+  const p = navigable();
+  p.click({ target: "_blank" });
+  await tick();
+  p.after(OPENING_MS);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("only what may open a tab waits for one", async () => {
+  const submit = (more: object) => (p: ReturnType<typeof navigable>) =>
+    p.fire("submit", { defaultPrevented: false, target: { target: "" }, submitter: null, ...more });
+  assert.equal(await opens((p) => p.click({ target: "help" })), true);
+  assert.equal(await opens((p) => p.click()), false);
+  assert.equal(await opens((p) => p.click({ target: "_top" })), false);
+  assert.equal(await opens(submit({ target: { target: "_blank" } })), true);
+  assert.equal(await opens(submit({ submitter: { getAttribute: () => "_blank" } })), true);
+  assert.equal(await opens(submit({})), false);
+});
+
+test("a link that the app takes over opens no tab", async () => {
+  const p = navigable();
+  p.click({ target: "_blank", defaultPrevented: true });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), OPENING);
+  p.after(0);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("window.open is waited for if it opens a tab", async () => {
+  const opened = (answer: (self: object) => unknown, ...args: unknown[]) => {
+    const tab: Record<string, unknown> = {};
+    tab["parent"] = tab;
+    const w = fakeWindow();
+    w.win.open = () => answer(tab);
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    (w.win.open as (...args: unknown[]) => unknown)(...args);
+    return { w, sent };
+  };
+  const busy = async (p: ReturnType<typeof opened>) => {
+    await tick();
+    return p.sent.some((m) => m.type === "busy" && m.reasons.includes("tab"));
+  };
+  assert.equal(await busy(opened((tab) => tab)), true);
+  assert.equal(await busy(opened(() => null)), false, "refused");
+  assert.equal(await busy(opened(() => null, "/x", "_blank", "noopener")), true);
+  assert.equal(await busy(opened(() => ({ parent: {} }))), false, "a frame");
+});
+
+test("a tab that keeps its window as its first page comes still settles", async () => {
+  for (const heard of ["DOMContentLoaded", "load"]) {
+    const w = fakeWindow();
+    const lost: Array<() => void> = [];
+    const checks: Array<() => void> = [];
+    const sent: IdleMessage[] = [];
+    const t = new IdleTracker((m) => sent.push(m), () => 1, (cb) => checks.push(cb));
+    installIdle(w.win as never, t);
+    t.input();
+    // The blank page goes, with the frame that the check waits for.
+    lost.push(...checks.splice(0));
+    w.win.document = { getAnimations: () => [] };
+    w.fire(heard);
+    for (const check of checks.splice(0)) check();
+    assert.equal(lost.length, 1);
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 }, heard);
+  }
+});
+
+test("a page that comes into a window whose blank page was checked is waited for as it hydrates", async () => {
+  const checks: Array<() => string[]> = [];
+  let next = () => {};
+  const page = (nuxt: object | null) => ({
+    readyState: "complete",
+    getElementById: (id: string) => (id === "__NUXT_DATA__" ? nuxt : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const win = { document: page(null), addEventListener: () => {} };
+  trackHydration(win as never, {
+    pending: () => false,
+    addCheck: (check) => checks.push(check),
+    recheck: () => {},
+    later: () => {},
+    warn: () => {},
+    unknown: () => {},
+    onNextPage: (then) => (next = then),
+  });
+  assert.deepEqual(checks[0]!(), []);
+  win.document = page({ dataset: { ssr: "true" } });
+  next();
+  assert.deepEqual(checks[0]!(), ["hydration"]);
 });

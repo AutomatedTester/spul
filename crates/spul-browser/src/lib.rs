@@ -21,6 +21,7 @@ mod offline;
 mod on_demand;
 pub mod record;
 pub mod server;
+mod tabs;
 
 pub use files::FileDialog;
 pub use history::{HistoryStep, Traversed};
@@ -130,6 +131,28 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Brings a tab that the app has opened to the front, or the one before it
+    /// if the app has closed the one in front, and says whether another page
+    /// is in front now. That page is there, and may not have settled. By
+    /// default a session stays where it is.
+    async fn follow(&self) -> ToolResult<bool> {
+        Ok(false)
+    }
+    /// Fails if the page in front may have run scripts before the probe came:
+    /// what they set off is unseen, so nothing tells when it has settled.
+    async fn watched(&self) -> ToolResult<()> {
+        Ok(())
+    }
+    /// Closes the tab in front, and brings the one it was opened from to the
+    /// front again, which is marked with a `lifecycle` busy: settle from
+    /// there. Says whether there was one; without one nothing is done.
+    async fn close_tab(&self) -> ToolResult<bool> {
+        Err(ToolError::NotImplemented("close_tab"))
+    }
+    /// Names the tab in front, which can change with each input.
+    fn in_front(&self) -> Option<String> {
+        None
+    }
     /// Whether a person presses here with a finger and not with a mouse.
     fn touch(&self) -> bool {
         false

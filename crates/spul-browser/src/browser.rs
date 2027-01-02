@@ -36,7 +36,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -60,6 +60,7 @@ use crate::{
     leaving::{self, Navigations},
     offline,
     on_demand::{self, Imports, Lane, News, Round},
+    tabs::{self, Tabs, CONTEXT_DESTROYED},
     BrowserSession, Snapshot,
 };
 
@@ -578,6 +579,7 @@ pub struct Browser {
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     imports: Mutex<Imports>,
     opened: Opened,
+    tabs: Tabs,
     /// Which frame input goes to.
     input: crate::input::Router,
     dialogs: FileDialogs,
@@ -768,7 +770,7 @@ impl Driving<'_> {
     }
 
     async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
-        let context = frame.unwrap_or(self.context);
+        let context = frame.unwrap_or(&self.context);
         let mut call = probe_call_params(context, &json!(ProbeCommand::Snapshot));
         call["functionDeclaration"] = json!(PROBE_SNAPSHOT);
         let asked = match frame {
@@ -846,6 +848,27 @@ fn returned(mut result: Value) -> ToolResult<(Option<String>, Value)> {
     let realm = result["realm"].as_str().map(str::to_owned);
     Ok((realm, result["result"].take()))
 }
+
+/// How long a tab that the app opened may take to load its page, before Spul
+/// goes on and says what the page is still at.
+const TAB_LOADS: Duration = Duration::from_secs(30);
+
+/// How `page_in` ends for a page that the probe came late to.
+const LATE: &str = " late";
+
+/// Why a page in a tab that the app opened cannot be settled. Chrome gives a
+/// tab without an opener its preload scripts without holding its page, so
+/// either can be first.
+const RAN_UNWATCHED: &str = "the browser may have run scripts of the page in the new tab \
+    before Spul's, so Spul cannot tell what they set off, or when the page has settled. \
+    Chrome does this at times in a tab that is opened without an opener. Spul can test the \
+    link in Firefox, or in Chrome if it has rel=opener";
+
+/// How long one that is empty has to set off for a page.
+const TAB_SETS_OFF: Duration = Duration::from_secs(1);
+
+/// How long after it answered it is asked again.
+const TAB_ASKED_AFTER: Duration = Duration::from_millis(20);
 
 /// How often a frame is asked something, at most, and how long after the last
 /// time.
@@ -961,6 +984,7 @@ impl Browser {
         let realms = realms(&bidi, DEFAULT_USER_CONTEXT);
         let imports = Mutex::new(Imports::of(&bidi, options.browser, DEFAULT_USER_CONTEXT));
         let opened = Opened::of(&bidi, DEFAULT_USER_CONTEXT);
+        let tabs = Tabs::of(&bidi, DEFAULT_USER_CONTEXT);
         let input = crate::input::Router::of(&bidi, DEFAULT_USER_CONTEXT);
         let dialogs = FileDialogs::of(&bidi, DEFAULT_USER_CONTEXT);
 
@@ -986,6 +1010,7 @@ impl Browser {
             server.stop().await;
             return Ok(None);
         };
+        tabs.starts_at(&context);
         let navigations = Navigations::of_context(&bidi, options.browser, &context);
         bidi.command(
             "session.subscribe",
@@ -1013,6 +1038,7 @@ impl Browser {
             realms,
             imports,
             opened,
+            tabs,
             input,
             dialogs,
             history,
@@ -1088,7 +1114,6 @@ impl Browser {
 pub struct Tab {
     browser: Arc<Browser>,
     user_context: String,
-    context: String,
     /// Where the browser saves what the tab's pages download, until the
     /// recorder has read it.
     downloads: tempfile::TempDir,
@@ -1099,6 +1124,7 @@ pub struct Tab {
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     imports: Mutex<Imports>,
     opened: Opened,
+    tabs: Tabs,
     input: crate::input::Router,
     dialogs: FileDialogs,
     history: History,
@@ -1174,7 +1200,7 @@ impl Browser {
             .map_err(|e| internal(format!("cannot make a directory for downloads: {e}")))?;
         // From here on, dropping the tab removes the user context.
         let owned = user_context.clone();
-        let mut tab = Tab {
+        let tab = Tab {
             browser: Arc::clone(self),
             downloads,
             saving: tokio::sync::OnceCell::new(),
@@ -1186,11 +1212,11 @@ impl Browser {
             realms: realms(&self.bidi, &user_context),
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
+            tabs: Tabs::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
             dialogs: FileDialogs::of(&self.bidi, &user_context),
             history: History::of(self.kind),
             user_context,
-            context: String::new(),
             left: Leftovers::default(),
             touch: false.into(),
             closed: false,
@@ -1203,7 +1229,7 @@ impl Browser {
         );
         // One command, not two: Firefox takes about 10 ms over each.
         let mut events = session_events(self.kind);
-        events.push(CONTEXT_CREATED);
+        events.extend([CONTEXT_CREATED, CONTEXT_DESTROYED]);
         let subscribe = self.bidi.command(
             "session.subscribe",
             json!({"events": events, "userContexts": [tab.user_context]}),
@@ -1211,10 +1237,10 @@ impl Browser {
         let (subscribed, opened) = tokio::join!(subscribe, create);
         tab.left.subscribed(&subscribed?);
         let opened = opened?;
-        tab.context = opened["context"]
-            .as_str()
-            .ok_or_else(|| internal(format!("browsingContext.create named no context: {opened}")))?
-            .to_owned();
+        let context = opened["context"].as_str().ok_or_else(|| {
+            internal(format!("browsingContext.create named no context: {opened}"))
+        })?;
+        tab.tabs.starts_at(context);
         Ok(tab)
     }
 }
@@ -1250,7 +1276,7 @@ impl Tab {
         let _ = tab.document().await;
         self.history
             .a_step_comes_next(&mut *self.probe.lock().await);
-        offline::set_offline(self.bidi(), &self.user_context, &self.context, offline).await?;
+        offline::set_offline(self.bidi(), &self.user_context, &tab.context, offline).await?;
         let mark = json!(ProbeCommand::Mark {
             reason: Some(MarkReason::Lifecycle),
         });
@@ -1263,9 +1289,10 @@ impl Tab {
         &self.user_context
     }
 
-    /// The tab's top-level browsing context.
-    pub fn context(&self) -> &str {
-        &self.context
+    /// The top-level browsing context in front: the tab's own, or one that
+    /// the app opened since.
+    pub fn context(&self) -> String {
+        self.tabs.front()
     }
 
     /// Where the browser saves what the tab's pages download. It goes with the
@@ -1298,7 +1325,7 @@ impl Tab {
     /// Asks for the events a [`Recorder`](crate::record::Recorder) needs of
     /// this tab, until it closes.
     pub async fn record(&self) -> ToolResult<()> {
-        let subscribed = crate::record::subscribe(self.bidi(), &self.context).await?;
+        let subscribed = crate::record::subscribe(self.bidi(), &self.user_context).await?;
         self.left.subscribed(&subscribed);
         Ok(())
     }
@@ -1306,7 +1333,8 @@ impl Tab {
     /// Whatever the tab has shown until now came before the app: no step
     /// back in its history leads there.
     pub async fn app_comes_next(&self) -> ToolResult<()> {
-        let next = self.history.app_comes_next(self.bidi(), &self.context);
+        let context = self.context();
+        let next = self.history.app_comes_next(self.bidi(), &context);
         Ok(next.await?)
     }
 
@@ -1333,7 +1361,9 @@ impl Tab {
         Driving {
             bidi: self.browser.bidi(),
             left: Some(&self.left),
-            context: &self.context,
+            context: self.context(),
+            follows: true,
+            tabs: &self.tabs,
             scope: json!({"userContexts": [self.user_context]}),
             probe: &self.probe,
             navigations: &self.navigations,
@@ -1474,7 +1504,7 @@ impl Opened {
     }
 
     /// Which have, other than `context`.
-    fn since_last_asked(&self, context: &str) -> Tabs {
+    fn since_last_asked(&self, context: &str) -> Others {
         let mut events = self.events.lock().expect("opened tabs lock");
         let mut new = false;
         while let Ok(event) = events.try_recv() {
@@ -1482,17 +1512,17 @@ impl Opened {
         }
         if new {
             self.any.store(true, Ordering::Relaxed);
-            Tabs::New
+            Others::New
         } else if self.any.load(Ordering::Relaxed) {
-            Tabs::Known
+            Others::Known
         } else {
-            Tabs::None
+            Others::None
         }
     }
 }
 
 /// The tabs and windows beside the one a session drives.
-enum Tabs {
+enum Others {
     /// None has opened.
     None,
     /// One has opened since the last time this was asked.
@@ -1832,7 +1862,12 @@ struct Driving<'a> {
     bidi: &'a BidiClient,
     /// Where to note what outlives the tab, if its browser does.
     left: Option<&'a Leftovers>,
-    context: &'a str,
+    /// The tab in front.
+    context: String,
+    /// Whether it goes where the app opens a tab. The browser's own session,
+    /// whose probes are in one tab alone, does not.
+    follows: bool,
+    tabs: &'a Tabs,
     /// Where preload scripts run: the context and its frames, or a whole
     /// user context (popups included).
     scope: Value,
@@ -1894,11 +1929,11 @@ impl Driving<'_> {
     }
 
     async fn probe_call(&self, command: Value) -> ToolResult<Value> {
-        self.probe_call_in(self.context, &command).await
+        self.probe_call_in(&self.context, &command).await
     }
 
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
-        self.probe_call_from_in(self.context, &command).await
+        self.probe_call_from_in(&self.context, &command).await
     }
 
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
@@ -1912,23 +1947,31 @@ impl Driving<'_> {
     }
 
     async fn probe_call_documents(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
-        self.probe_call_some(command, 0).await
+        self.probe_call_some(&self.context, &command, 0).await
     }
 
+    /// The documents of the session's other tabs come last.
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
-        self.probe_call_some(command, 1).await
+        let mut replies = self.probe_call_some(&self.context, &command, 1).await?;
+        for tab in self.tabs.others() {
+            // One that has just closed has nothing to say.
+            let said = self.probe_call_some(&tab, &command, 0).await;
+            replies.extend(said.unwrap_or_default());
+        }
+        Ok(replies)
     }
 
     /// Calls the probe in every document but the first `skip` (the
     /// top-level document is first).
     async fn probe_call_some(
         &self,
-        command: Value,
+        tab: &str,
+        command: &Value,
         skip: usize,
     ) -> ToolResult<Vec<ToolResult<Value>>> {
         let tree = self
             .bidi
-            .command("browsingContext.getTree", json!({"root": self.context}))
+            .command("browsingContext.getTree", json!({"root": tab}))
             .await?;
         let mut contexts = Vec::new();
         for root in tree["contexts"].as_array().into_iter().flatten() {
@@ -1936,19 +1979,14 @@ impl Driving<'_> {
         }
         let mut replies = Vec::with_capacity(contexts.len());
         for context in contexts.into_iter().skip(skip) {
-            replies.push(self.probe_call_in(&context, &command).await);
+            replies.push(self.probe_call_in(&context, command).await);
         }
         Ok(replies)
     }
 
-    /// Cancel-safe: an unread message stays queued if the caller gives up.
-    async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
-        Ok(self.next_probe_message_from().await?.1)
-    }
-
     /// Asks the page nothing, to hear what it said before its answer.
     fn ask_page(&self) -> Awaited {
-        self.bidi.send("script.callFunction", noop(self.context))
+        self.bidi.send("script.callFunction", noop(&self.context))
     }
 
     /// Asks the browser something that it answers once it has told of the
@@ -1970,13 +2008,14 @@ impl Driving<'_> {
     async fn document(&self) -> ToolResult<Option<String>> {
         let result = self
             .bidi
-            .command("script.callFunction", noop(self.context))
+            .command("script.callFunction", noop(&self.context))
             .await?;
         Ok(result["realm"].as_str().map(str::to_owned))
     }
 
-    /// Cancel-safe, as [`next_probe_message`](Self::next_probe_message) is.
-    async fn next_probe_message_from(&self) -> ToolResult<(Option<String>, ProbeMessage)> {
+    /// Cancel-safe: an unread message stays queued if the caller gives up.
+    /// `None` if another tab is in front now, which is to be asked.
+    async fn next_probe_message_from(&self) -> ToolResult<Option<(Option<String>, ProbeMessage)>> {
         let mut probe = self.probe.lock().await;
         let mut navigations = self.navigations.lock().await;
         let mut realms = self.realms.lock().await;
@@ -1991,6 +2030,12 @@ impl Driving<'_> {
             tokio::select! {
                 biased;
                 event = probe.recv() => {
+                    // A page behind this one goes on.
+                    if event.as_ref().is_some_and(|e| {
+                        !self.tabs.hears(&e.params["source"], &remote_value_to_json(&e.params["data"]))
+                    }) {
+                        continue;
+                    }
                     let kind = event.as_ref().map(|e| message_type(&e.params["data"]));
                     match kind {
                         // Something it asked for before may be told of later.
@@ -2017,7 +2062,7 @@ impl Driving<'_> {
                 news = imports.progress() => if let Some(news) = news {
                     self.tell(&mut imports, news);
                 },
-                stayed = navigations.stayed(self.context) => {
+                stayed = navigations.stayed(&self.context) => {
                     let ended = ProbeCommand::NavigationEnded {
                         url: stayed.url,
                         download: stayed.download.then_some(true),
@@ -2035,11 +2080,16 @@ impl Driving<'_> {
                     // The connection closed; the probe's queue says so.
                     None => std::future::pending().await,
                 },
-                () = self.history.arrived(self.context) => {
+                news = self.tabs.news() => if self.hear_of_tabs(news) {
+                    // What the tab that is gone said last does not count.
+                    imports.hold(None);
+                    return Ok(None);
+                },
+                () = self.history.arrived(&self.context) => {
                     let mark = ProbeCommand::Mark { reason: Some(MarkReason::Lifecycle) };
                     self.bidi.send_and_forget(
                         "script.callFunction",
-                        probe_call_params(self.context, &json!(mark)),
+                        probe_call_params(&self.context, &json!(mark)),
                     );
                 }
             }
@@ -2056,7 +2106,178 @@ impl Driving<'_> {
             self.history.forget();
         }
         let realm = event.params["source"]["realm"].as_str();
-        Ok((realm.map(str::to_owned), message))
+        Ok(Some((realm.map(str::to_owned), message)))
+    }
+
+    /// Acts on what happened to the tabs, and says whether another is in front
+    /// for it.
+    fn hear_of_tabs(&self, news: tabs::News) -> bool {
+        match news {
+            tabs::News::Opened { by } => {
+                // The page waits for this.
+                let known = json!(ProbeCommand::TabOpened);
+                self.bidi.send_and_forget(
+                    "script.callFunction",
+                    probe_call_params(by.as_deref().unwrap_or(&self.context), &known),
+                );
+                false
+            }
+            tabs::News::FrontGone => self.go_back(),
+        }
+    }
+
+    /// Brings the tab that the one in front was opened from to the front
+    /// again, and marks it. Says whether there is one.
+    fn go_back(&self) -> bool {
+        let Some(behind) = self.tabs.go_back() else {
+            return false;
+        };
+        self.input.reset();
+        self.history.goes_on_in_a_tab_with(behind.history_before);
+        let mark = ProbeCommand::Mark {
+            reason: Some(MarkReason::Lifecycle),
+        };
+        self.bidi.send_and_forget(
+            "browsingContext.activate",
+            json!({"context": behind.context}),
+        );
+        self.bidi.send_and_forget(
+            "script.callFunction",
+            probe_call_params(&behind.context, &json!(mark)),
+        );
+        true
+    }
+
+    async fn follow(&self) -> ToolResult<bool> {
+        if !self.follows {
+            return Ok(false);
+        }
+        let mut moved = self.hear_of_all_tabs().await;
+        if self.tabs.bring_opened(self.history.before()) {
+            moved = true;
+            self.input.reset();
+            // A tab that a page opens has no entry before that page.
+            self.history.goes_on_in_a_tab_with(0);
+            self.arrived_in(&self.tabs.front()).await;
+        }
+        self.files_come().await?;
+        if moved {
+            self.imports.lock().await.hold(None);
+        }
+        Ok(moved)
+    }
+
+    async fn watched(&self) -> ToolResult<()> {
+        let front = self.tabs.front();
+        if !self.tabs.came_unwatched(&front) {
+            return Ok(());
+        }
+        // It may have gone on to a page that was watched.
+        let page = self.page_in(&front).await;
+        if page.ends_with(LATE) {
+            return Err(internal(RAN_UNWATCHED));
+        }
+        Ok(())
+    }
+
+    /// The state of a tab's page, its address, and `LATE` if the probe came
+    /// after its scripts. Between two pages a tab can have none. Firefox's own
+    /// page for an address that did not load is never complete.
+    async fn page_in(&self, tab: &str) -> String {
+        let ask = json!({
+            "functionDeclaration": "() => [document.documentURI.startsWith('about:neterror')\
+                ? 'complete' : document.readyState, location.href]\
+                .concat(globalThis.__spulProbe?.late ?? document.scripts.length > 0 ? 'late' : [])\
+                .join(' ')",
+            "target": {"context": tab},
+            "awaitPromise": false,
+        });
+        let answer = self.bidi.command("script.callFunction", ask).await;
+        let answer = answer.unwrap_or_default();
+        let page = answer["result"]["value"].as_str().unwrap_or_default();
+        page.to_owned()
+    }
+
+    async fn hear_of_all_tabs(&self) -> bool {
+        let mut moved = false;
+        for news in self.tabs.news_so_far().await {
+            moved |= self.hear_of_tabs(news);
+        }
+        moved
+    }
+
+    /// Waits until a tab just opened shows its page. It starts out empty, as
+    /// one that never gets a page stays, and the browser says that a page is
+    /// coming a moment after it tells of the tab. A tab that closes, as one
+    /// for a download does, is not waited for. Remembers one that
+    /// may have run scripts before the probe came.
+    async fn arrived_in(&self, tab: &str) {
+        let start = Instant::now();
+        while start.elapsed() < TAB_LOADS {
+            self.hear_of_all_tabs().await;
+            if self.tabs.front() != tab {
+                return;
+            }
+            let page = self.page_in(tab).await;
+            if page.ends_with(LATE) {
+                self.tabs.arrived_unwatched(tab);
+                return;
+            }
+            match page.strip_prefix("complete ") {
+                Some("about:blank" | "") => {
+                    let mut navigations = self.navigations.lock().await;
+                    let comes = navigations.sets_off(tab) || navigations.file_comes(tab, false);
+                    drop(navigations);
+                    if !comes && start.elapsed() >= TAB_SETS_OFF {
+                        return;
+                    }
+                }
+                Some(_) => return,
+                None => {}
+            }
+            tokio::time::sleep(TAB_ASKED_AFTER).await;
+        }
+    }
+
+    /// Waits until the browser has the files that came in new tabs in place of
+    /// a page. No page waits for those.
+    async fn files_come(&self) -> ToolResult<()> {
+        let start = Instant::now();
+        let gone = self.tabs.take_gone();
+        while start.elapsed() < TAB_LOADS {
+            let mut navigations = self.navigations.lock().await;
+            if !gone.iter().any(|tab| navigations.file_comes(tab, true)) {
+                return Ok(());
+            }
+            drop(navigations);
+            tokio::time::sleep(TAB_ASKED_AFTER).await;
+        }
+        Err(internal(format!(
+            "a file that the app asked for in a new tab is not all there after {} s",
+            TAB_LOADS.as_secs()
+        )))
+    }
+
+    async fn close_tab(&self) -> ToolResult<bool> {
+        if !self.follows {
+            return Ok(false);
+        }
+        // One that has just closed itself is the one that was to close.
+        let mut gone = self.hear_of_all_tabs().await;
+        if !gone {
+            // One that has yet to come to the front is what a person sees.
+            self.tabs.bring_opened(self.history.before());
+            if !self.tabs.any_behind() {
+                return Ok(false);
+            }
+            self.history
+                .a_step_comes_next(&mut *self.probe.lock().await);
+            let front = json!({"context": self.tabs.front()});
+            self.bidi.command("browsingContext.close", front).await?;
+            gone = self.go_back();
+        }
+        self.imports.lock().await.hold(None);
+        Ok(gone)
     }
 
     /// Tells a document of code it asked for.
@@ -2068,7 +2289,10 @@ impl Driving<'_> {
     /// Reconnects the page if an event says that the context shows another.
     fn reconnect(&self, event: &BidiEvent) {
         // A sandbox shares the page, not its globals.
-        if event.params["context"] != self.context || !event.params["sandbox"].is_null() {
+        let context = event.params["context"].as_str().unwrap_or_default();
+        if !(context == self.context || self.tabs.others().iter().any(|tab| tab == context))
+            || !event.params["sandbox"].is_null()
+        {
             return;
         }
         self.bidi.send_and_forget(
@@ -2098,10 +2322,10 @@ impl Driving<'_> {
         // Only another tab hides a page, so a session that has opened none
         // is not asked. Firefox makes a tab before it brings it to the
         // front, so a page still visible may be hidden the next moment.
-        let shown = match self.opened.since_last_asked(self.context) {
-            Tabs::None => true,
-            Tabs::New => false,
-            Tabs::Known => !self.hidden().await,
+        let shown = match self.opened.since_last_asked(&self.context) {
+            Others::None => true,
+            Others::New => false,
+            Others::Known => !self.hidden().await,
         };
         if shown {
             return Ok(false);
@@ -2121,7 +2345,7 @@ impl Driving<'_> {
             .a_step_comes_next(&mut *self.probe.lock().await);
         let (traversed, mark) = self
             .history
-            .traverse(self.bidi, self.kind, self.context, step)
+            .traverse(self.bidi, self.kind, &self.context, step)
             .await?;
         if mark {
             let mark = json!(ProbeCommand::Mark {
@@ -2133,7 +2357,7 @@ impl Driving<'_> {
             // the mark away. The page it goes to has its own.
             self.bidi.send_and_forget(
                 "script.callFunction",
-                probe_call_params(self.context, &mark),
+                probe_call_params(&self.context, &mark),
             );
         }
         Ok(traversed)
@@ -2151,7 +2375,7 @@ impl Driving<'_> {
         }
         // Firefox delivers input only to the frame it is sent to, and
         // Chrome on macOS only sometimes reaches a cross-origin frame.
-        let (context, actions) = self.input.route(self.bidi, self.context, actions).await?;
+        let (context, actions) = self.input.route(self.bidi, &self.context, actions).await?;
         let performed = self.bidi.command(
             "input.performActions",
             json!({"context": context, "actions": actions}),
@@ -2237,14 +2461,30 @@ macro_rules! drive_session {
             /// Cancel-safe: an unread message stays queued if the caller
             /// gives up.
             async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
-                self.driving().next_probe_message().await
+                Ok(BrowserSession::next_probe_message_from(self).await?.1)
             }
             async fn document(&self) -> ToolResult<Option<String>> {
                 self.driving().document().await
             }
             /// Cancel-safe, as `next_probe_message` is.
             async fn next_probe_message_from(&self) -> ToolResult<(Option<String>, ProbeMessage)> {
-                self.driving().next_probe_message_from().await
+                loop {
+                    if let Some(said) = self.driving().next_probe_message_from().await? {
+                        return Ok(said);
+                    }
+                }
+            }
+            async fn follow(&self) -> ToolResult<bool> {
+                self.driving().follow().await
+            }
+            async fn watched(&self) -> ToolResult<()> {
+                self.driving().watched().await
+            }
+            async fn close_tab(&self) -> ToolResult<bool> {
+                self.driving().close_tab().await
+            }
+            fn in_front(&self) -> Option<String> {
+                Some(self.driving().context)
             }
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await
@@ -2304,7 +2544,9 @@ impl Browser {
         Driving {
             bidi: &self.bidi,
             left: None,
-            context: &self.context,
+            context: self.context.clone(),
+            follows: false,
+            tabs: &self.tabs,
             scope: json!({"contexts": [self.context]}),
             probe: &self.probe,
             navigations: &self.navigations,

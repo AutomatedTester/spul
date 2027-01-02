@@ -137,6 +137,17 @@ impl History {
         Ok(())
     }
 
+    /// How many entries the tab's history has before the app's first page.
+    pub(crate) fn before(&self) -> u64 {
+        self.before.load(Ordering::Relaxed)
+    }
+
+    /// Another tab is in front, whose history has so many.
+    pub(crate) fn goes_on_in_a_tab_with(&self, before: u64) {
+        self.forget();
+        self.before.store(before, Ordering::Relaxed);
+    }
+
     /// Keeps what the probe has said until now apart from what it says of
     /// the step to come. A page that loaded again by itself has said that it
     /// did, which must not pass for the page the step leads to.

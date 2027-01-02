@@ -31,6 +31,7 @@ var __spulIdle = (() => {
     LATE_CHECKS: () => LATE_CHECKS,
     LOAD: () => LOAD,
     MOVING_MS: () => MOVING_MS,
+    OPENING_MS: () => OPENING_MS,
     PRELOAD_FRAMES: () => PRELOAD_FRAMES,
     RUN_FRAMES: () => RUN_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
@@ -313,6 +314,12 @@ var __spulIdle = (() => {
       over ||= !FRAMEWORKS.some((framework) => framework.grows?.(win));
       watch.recheck();
     };
+    watch.onNextPage(() => {
+      waiting = void 0;
+      over = false;
+      last = "";
+      still = 0;
+    });
     watch.addCheck(() => {
       if (!waiting && !over && win.document.readyState === "complete") {
         if (waiting === void 0 || FRAMEWORKS.some((f) => f.grows?.(win) && isOpen(f.state(win)))) {
@@ -931,6 +938,11 @@ var __spulIdle = (() => {
     recheck() {
       this.#schedule();
     }
+    /** Re-checks soon, though a check is on its way: the page it was asked in has gone, and took it along. */
+    restart() {
+      this.#scheduled = this.#begun = this.#late = false;
+      this.#schedule();
+    }
     /** Re-checks after a frame of its own, though one may have begun. */
     observes() {
       this.#schedule();
@@ -1003,12 +1015,11 @@ var __spulIdle = (() => {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
   function trackImages(win, tracker, later, setTimeout) {
-    const doc = win.document;
-    if (!doc?.images) return;
+    if (!win.document?.images) return;
     const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
-      const images = doc.images;
+      const images = win.document.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
         if (image.loading === "lazy" ? loads(image) : !image.complete) {
@@ -1019,8 +1030,8 @@ var __spulIdle = (() => {
       return reasons;
     });
     const settled = () => tracker.recheck();
-    doc.addEventListener?.("load", settled, { capture: true });
-    doc.addEventListener?.("error", settled, { capture: true });
+    onDocument(win, "load", settled);
+    onDocument(win, "error", settled);
   }
   function lazyLoads(win, tracker, setTimeout) {
     const Observer = win.IntersectionObserver;
@@ -1235,8 +1246,8 @@ var __spulIdle = (() => {
       ran.add(script);
       for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
     };
-    doc?.addEventListener?.("load", heard, { capture: true });
-    doc?.addEventListener?.("error", heard, { capture: true });
+    onDocument(win, "load", heard);
+    onDocument(win, "error", heard);
     if (doc && win.MutationObserver) {
       const observer = new win.MutationObserver((changes) => {
         for (const { addedNodes, removedNodes } of changes) {
@@ -1247,7 +1258,7 @@ var __spulIdle = (() => {
           for (const node of Array.from(addedNodes)) {
             if (!isNaming(node)) continue;
             name(node);
-            const added = doc.readyState !== "loading" ? addedByVite(node) : void 0;
+            const added = win.document?.readyState !== "loading" ? addedByVite(node) : void 0;
             if (added === "code") {
               bundled.add(bare(node.href));
               awaitBundled(node);
@@ -1255,11 +1266,13 @@ var __spulIdle = (() => {
             if (added === "style") {
               sheets.set(node, tracker.begin(`style sheet ${bare(node.href)}`));
             }
-            if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
+            if (node.type === "module" && !node.src && win.document?.readyState !== "loading") inline = true;
           }
         }
       });
-      observer.observe(doc, { childList: true, subtree: true });
+      const observe = () => observer.observe(win.document, { childList: true, subtree: true });
+      observe();
+      onNextPage(win, observe);
     }
     return {
       started(url, called) {
@@ -1398,14 +1411,25 @@ var __spulIdle = (() => {
   var LOADING = /* @__PURE__ */ new Set([LOAD, "navigation"]);
   var BRINGS_A_FRAME = /^(https?|blob|data|about|javascript):/i;
   function onFrameLoad(win, loaded) {
-    win.document?.addEventListener?.(
-      "load",
-      (e) => {
-        const frame = e?.target?.contentWindow;
-        if (frame) loaded(frame);
-      },
-      { capture: true }
-    );
+    onDocument(win, "load", (e) => {
+      const frame = e?.target?.contentWindow;
+      if (frame) loaded(frame);
+    });
+  }
+  function onNextPage(win, then) {
+    const first = win.document;
+    let over = false;
+    const look = () => {
+      if (over || win.document === first) return;
+      over = true;
+      then();
+    };
+    for (const type of ["DOMContentLoaded", "load"]) win.addEventListener(type, look, { capture: true });
+  }
+  function onDocument(win, type, heard) {
+    const listen = () => win.document?.addEventListener?.(type, heard, { capture: true });
+    listen();
+    onNextPage(win, listen);
   }
   function ownProbe(frame) {
     try {
@@ -1429,8 +1453,7 @@ var __spulIdle = (() => {
   function trackAddedFrames(win, tracker, later, setTimeout, gaveUp) {
     const seen2 = /* @__PURE__ */ new WeakSet();
     const started = /* @__PURE__ */ new WeakSet();
-    const doc = win.document;
-    const added = () => Array.from(doc?.getElementsByTagName?.("iframe") ?? []);
+    const added = () => Array.from(win.document?.getElementsByTagName?.("iframe") ?? []);
     const start = (frame) => {
       started.add(frame);
       tracker.recheck();
@@ -1448,7 +1471,7 @@ var __spulIdle = (() => {
       setTimeout(() => start(frame), FRAME_ANSWER_MS);
     };
     onMessage(win, "spulAnswer", start);
-    if (doc?.readyState === "complete") {
+    if (win.document?.readyState === "complete") {
       for (const { contentWindow } of added()) if (contentWindow) started.add(contentWindow);
     }
     tracker.addCheck(() => {
@@ -1623,6 +1646,7 @@ var __spulIdle = (() => {
   function installIdle(target, tracker, load = (url) => import(url)) {
     const win = target;
     const isChild = win.top !== void 0 && win.top !== target;
+    probeGlobal(target).late = (win.document?.scripts?.length ?? 0) > 0;
     const clock = clockLink(target);
     clock.changed = () => tracker.recheck();
     clock.mark = isChild ? () => tracker.recheck() : (reason) => tracker.mark(reason);
@@ -1656,6 +1680,7 @@ var __spulIdle = (() => {
         }
       } else if (!passing) end();
     }
+    onNextPage(win, () => tracker.restart());
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
@@ -1780,7 +1805,8 @@ var __spulIdle = (() => {
         recheck: () => tracker.recheck(),
         later,
         warn: (text) => tracker.say({ type: "log", level: "warn", text }),
-        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail })
+        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+        onNextPage: (then) => onNextPage(win, then)
       });
     }
     if (!isChild) hearFrames(win, tracker);
@@ -1960,6 +1986,82 @@ var __spulIdle = (() => {
       capture
     );
   }
+  function trackTabs(win, tracker, setTimeout) {
+    const holds = [];
+    const opening = () => {
+      const end = tracker.begin("tab");
+      const mine = () => {
+        const at = holds.indexOf(mine);
+        if (at < 0) return;
+        holds.splice(at, 1);
+        end();
+      };
+      holds.push(mine);
+      setTimeout(mine, OPENING_MS);
+      return mine;
+    };
+    probeGlobal(win).handlers["tab.opened"] = () => {
+      holds[0]?.();
+      return null;
+    };
+    const unlessTakenOver = (event) => {
+      const over = opening();
+      setTimeout(() => {
+        if (event.defaultPrevented) over();
+      }, 0);
+    };
+    const capture = { capture: true, passive: true };
+    win.addEventListener(
+      "click",
+      (e) => {
+        const click = e;
+        const link = click?.composedPath().find(isLink);
+        if (click && link && !link.hasAttribute?.("download") && opensTab(win, link.target)) unlessTakenOver(click);
+      },
+      capture
+    );
+    win.addEventListener(
+      "submit",
+      (e) => {
+        const submit = e;
+        const target = submit?.submitter?.getAttribute?.("formtarget") ?? submit?.target?.target;
+        if (submit && opensTab(win, target)) unlessTakenOver(submit);
+      },
+      capture
+    );
+    const open = win.open;
+    if (!open) return;
+    const known = /* @__PURE__ */ new WeakSet();
+    win.open = function(...args) {
+      const opened = open.apply(this, args);
+      const isCutOff = !opened && /\b(noopener|noreferrer)\b/.test(String(args[2] ?? ""));
+      const isNew = opened && !known.has(opened) && opened.parent === opened && opened !== win.top;
+      if (opened) known.add(opened);
+      if (isCutOff || isNew) opening();
+      return opened;
+    };
+  }
+  var OPENING_MS = 1e3;
+  function isLink(n) {
+    const { localName, hasAttribute } = n;
+    return (localName === "a" || localName === "area") && !!hasAttribute?.call(n, "href");
+  }
+  function opensTab(win, target) {
+    const base = () => win.document?.querySelector?.("base[target]")?.target;
+    const name = typeof target === "string" && target || base() || "_self";
+    if (/^_(self|top|parent)$/i.test(name)) return false;
+    if (/^_blank$/i.test(name)) return true;
+    for (let w = win; w; w = w.parent === w ? void 0 : w.parent) {
+      try {
+        if (w.name === name) return false;
+        const frames = Array.from(w.document?.querySelectorAll?.("iframe, frame") ?? []);
+        if (frames.some((frame) => frame.name === name)) return false;
+      } catch {
+        continue;
+      }
+    }
+    return true;
+  }
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
@@ -1981,6 +2083,7 @@ var __spulIdle = (() => {
         capture
       );
     }
+    trackTabs(win, tracker, setTimeout);
     trackLeaving(win, tracker, setTimeout, isChild);
     if (!isChild) {
       trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));

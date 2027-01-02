@@ -96,11 +96,11 @@ fn about(kind: BrowserKind, context: &str) -> impl Fn(&BidiEvent) -> bool + Send
 }
 
 /// The navigation events of a connection, and each context's latest
-/// navigation.
+/// navigation, in every tab.
 #[derive(Debug)]
 pub(crate) struct Navigations {
     events: mpsc::UnboundedReceiver<BidiEvent>,
-    /// The page's frames, each with the context it is in.
+    /// The frames, each with the context it is in.
     frames: HashMap<String, String>,
     /// The navigation that started last in each, as `(id, url)`.
     latest: HashMap<String, (String, String)>,
@@ -122,6 +122,11 @@ pub(crate) struct Navigations {
     /// The URLs that the pages set off for, for the downloads that began under
     /// another.
     began: HashMap<String, String>,
+    /// The downloads under way, each with the tab it is from.
+    under_way: HashMap<String, String>,
+    /// The page that each tab set off for, if an answer came, and until when a
+    /// download can begin for it.
+    may_begin: HashMap<String, (String, Instant)>,
 }
 
 /// A navigation that brought no page.
@@ -159,6 +164,8 @@ impl Navigations {
             redirected: HashMap::new(),
             led: HashMap::new(),
             began: HashMap::new(),
+            under_way: HashMap::new(),
+            may_begin: HashMap::new(),
         }
     }
 
@@ -171,11 +178,14 @@ impl Navigations {
             let event = match self.events.try_recv() {
                 Ok(event) => event,
                 Err(_) => {
-                    if let Some(over) = self.over.pop() {
-                        return over;
+                    let over = |s: &Stayed| self.page_of(&s.contexts[0]) == page;
+                    if let Some(at) = self.over.iter().rposition(over) {
+                        return self.over.remove(at);
                     }
                     self.no_download_began();
-                    if let Some((of, url)) = self.ended.pop() {
+                    let ours = |(of, _): &(String, String)| self.page_of(of) == page;
+                    if let Some(at) = self.ended.iter().rposition(ours) {
+                        let (of, url) = self.ended.remove(at);
                         return Stayed {
                             contexts: self.waiting(&of),
                             url,
@@ -199,8 +209,55 @@ impl Navigations {
                     }
                 }
             };
-            self.read(&event, page);
+            self.read(&event);
         }
+    }
+
+    /// The tab that a context is in, or is.
+    fn page_of<'a>(&'a self, mut context: &'a str) -> &'a str {
+        while let Some(parent) = self.frames.get(context) {
+            context = parent;
+        }
+        context
+    }
+
+    /// Whether the context has set off for a page and has not been said to
+    /// stay. One that is there counts too.
+    pub(crate) fn sets_off(&mut self, context: &str) -> bool {
+        while let Ok(event) = self.events.try_recv() {
+            self.read(&event);
+        }
+        let latest = self.latest.get(context);
+        latest.is_some_and(|(_, url)| url != "about:blank")
+    }
+
+    /// Whether a file from this tab is on its way. Its page cannot wait for
+    /// one: the browser closes the tab as the file comes in place of a page.
+    /// `closed` says that it has, so that one may yet begin.
+    pub(crate) fn file_comes(&mut self, tab: &str, closed: bool) -> bool {
+        while let Ok(event) = self.events.try_recv() {
+            self.read(&event);
+        }
+        let now = Instant::now();
+        let begins = |(_, until): &(String, Instant)| closed && *until > now;
+        let failed =
+            |(of, .., until): &(String, String, String, Instant)| of == tab && *until > now;
+        self.under_way.values().any(|from| from == tab)
+            || self.aborted.iter().any(failed)
+            || self.may_begin.get(tab).is_some_and(begins)
+    }
+
+    /// Notes that an answer came for the page that the context set off for.
+    fn answer_came(&mut self, event: &BidiEvent, context: &str) {
+        let Some((_, url)) = self.latest.get(context) else {
+            return;
+        };
+        let within = match is_attached(event) || !is_shown(event) {
+            true => FILE_BEGINS_WITHIN,
+            false => DOWNLOAD_BEGINS_WITHIN,
+        };
+        let may_begin = (url.clone(), Instant::now() + within);
+        self.may_begin.insert(context.to_owned(), may_begin);
     }
 
     /// Ends the navigations that no download has begun for in time.
@@ -264,24 +321,30 @@ impl Navigations {
                 self.latest.remove(context);
             }
         }
+        // The browser takes one that was for a new tab as its opener's.
+        let asked = set_off.as_deref().unwrap_or(url);
+        let others = self.may_begin.iter().filter(|(of, (to, _))| {
+            *of != context && to == asked && !self.frames.contains_key(*of)
+        });
+        let from = match others.max_by_key(|(_, (_, until))| *until) {
+            Some((tab, _)) => tab.clone(),
+            None => self.page_of(context).to_owned(),
+        };
+        self.may_begin.remove(&from);
+        self.under_way.insert(download_of(event).to_owned(), from);
         if let Some(set_off) = set_off {
             self.began.insert(download_of(event).to_owned(), set_off);
         }
     }
 
-    fn read(&mut self, event: &BidiEvent, page: &str) {
+    fn read(&mut self, event: &BidiEvent) {
         if let Some((frame, parent)) = frame_made(event) {
-            if parent == page || self.frames.contains_key(parent) {
-                self.frames.insert(frame.to_owned(), parent.to_owned());
-            }
+            self.frames.insert(frame.to_owned(), parent.to_owned());
             return;
         }
         let Some(context) = event.params["context"].as_str() else {
             return;
         };
-        if context != page && !self.frames.contains_key(context) {
-            return;
-        }
         if event.method == DOWNLOAD_BEGAN {
             self.download_began(event, context);
             return;
@@ -289,6 +352,7 @@ impl Navigations {
         if event.method == DOWNLOAD_ENDED {
             let url = event.params["url"].as_str().unwrap_or_default();
             let began = self.began.remove(download_of(event));
+            self.under_way.remove(download_of(event));
             self.over(context, began.as_deref().unwrap_or(url), true);
             return;
         }
@@ -305,10 +369,11 @@ impl Navigations {
                     self.latest.remove(context);
                 }
             } else if event.method == ANSWERED
-                && is_a_file(event, context != page)
+                && is_a_file(event, self.frames.contains_key(context))
                 && self.latest.get(context).is_some_and(|(l, _)| l == id)
             {
                 self.answered.insert(context.to_owned());
+                self.answer_came(event, context);
             }
             return;
         }
@@ -317,6 +382,7 @@ impl Navigations {
             let latest = (id.to_owned(), url.to_owned());
             self.latest.insert(context.to_owned(), latest);
             self.answered.remove(context);
+            self.may_begin.remove(context);
             self.ended.retain(|(of, _)| of != context);
             self.aborted.retain(|(of, ..)| of != context);
         } else if brings_no_page(event)
@@ -352,20 +418,48 @@ pub(crate) fn download_of(event: &BidiEvent) -> &str {
 /// Whether an answer that brought no page was a file: it has content, and is
 /// not a page that may not be shown in the frame (`in_frame`) it came for.
 fn is_a_file(event: &BidiEvent, in_frame: bool) -> bool {
-    let response = &event.params["response"];
-    let headers = response["headers"].as_array().into_iter().flatten();
-    let has = |name: &str, value: &str| {
-        headers.clone().any(|h| {
-            let is = h["name"]
-                .as_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name));
-            let said = h["value"]["value"].as_str().unwrap_or_default();
-            is && said.trim_start().to_ascii_lowercase().starts_with(value)
-        })
-    };
-    let guarded = in_frame && (has("x-frame-options", "") || has("content-security-policy", ""));
-    matches!(response["status"].as_u64(), Some(200..=299))
-        && (!guarded || has("content-disposition", "attachment"))
+    let has = |name: &str| has_header(event, name, "");
+    let guarded = in_frame && (has("x-frame-options") || has("content-security-policy"));
+    matches!(event.params["response"]["status"].as_u64(), Some(200..=299))
+        && (!guarded || is_attached(event))
+}
+
+/// Whether an answer says that it is a file to keep, not a page.
+fn is_attached(event: &BidiEvent) -> bool {
+    has_header(event, "content-disposition", "attachment")
+}
+
+/// Whether an answer is of a kind that browsers show, or does not say.
+fn is_shown(event: &BidiEvent) -> bool {
+    let shown = [
+        "text/html",
+        "text/plain",
+        "text/css",
+        "text/javascript",
+        "text/xml",
+        "application/xhtml",
+        "application/xml",
+        "application/json",
+        "application/javascript",
+        "application/pdf",
+        "image/",
+        "audio/",
+        "video/",
+    ];
+    let has = |kind: &str| has_header(event, "content-type", kind);
+    !has("") || shown.into_iter().any(has)
+}
+
+/// Whether an answer has a header whose value starts with `value`.
+fn has_header(event: &BidiEvent, name: &str, value: &str) -> bool {
+    let headers = event.params["response"]["headers"].as_array();
+    headers.into_iter().flatten().any(|h| {
+        let is = h["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name));
+        let said = h["value"]["value"].as_str().unwrap_or_default();
+        is && said.trim_start().to_ascii_lowercase().starts_with(value)
+    })
 }
 
 /// Whether an event of a navigation, not its start, says it brings no page.
@@ -672,5 +766,53 @@ mod tests {
     #[test]
     fn chrome_tells_that_an_answer_came() {
         assert!(events(BrowserKind::Chrome).contains(&"network.responseStarted"));
+    }
+
+    /// Both browsers go on in the opener with what was for a new tab.
+    #[tokio::test(start_paused = true)]
+    async fn a_file_for_a_tab_that_closed_is_on_its_way_until_it_is_there() {
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut navigations = Navigations::reading(events);
+        let url = "http://shop.test/file";
+        let answer = |headers: Value| {
+            let more = json!({
+                "request": {"request": "r", "url": url},
+                "response": {"status": 200, "headers": headers},
+            });
+            of("tab", event(ANSWERED, "1", more))
+        };
+        let header = |name: &str, value: &str| json!([{"name": name, "value": {"value": value}}]);
+        let attached = header("Content-Disposition", "attachment");
+
+        tx.send(of("tab", started("1", url))).unwrap();
+        assert!(!navigations.file_comes("tab", true), "no answer");
+        tx.send(answer(json!([]))).unwrap();
+        assert!(!navigations.file_comes("tab", false), "a page can come");
+        assert!(navigations.file_comes("tab", true));
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(!navigations.file_comes("tab", true), "it was a page");
+
+        // Chrome says that no page came for it.
+        tx.send(answer(json!([]))).unwrap();
+        tx.send(of("tab", failed("1"))).unwrap();
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", false));
+
+        tx.send(of("tab", started("1", url))).unwrap();
+        tx.send(answer(header("content-type", "application/zip")))
+            .unwrap();
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", true), "no page is a zip");
+
+        tx.send(answer(attached)).unwrap();
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", true), "a slow machine");
+        tx.send(of("tab", failed("1"))).unwrap();
+        tx.send(started("1", url)).unwrap();
+        tx.send(download(DOWNLOAD_BEGAN, Some("1"), url)).unwrap();
+        tokio::time::advance(FILE_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", false), "it is under way");
+        tx.send(download(DOWNLOAD_ENDED, Some("1"), url)).unwrap();
+        assert!(!navigations.file_comes("tab", true));
     }
 }

@@ -90,6 +90,21 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// Goes where the app has gone, if it opened a new screen of its own to
+    /// use, such as a tab, or closed the one in front, and says whether it
+    /// did. By default an app has one, which stays.
+    async fn follow(&self) -> ToolResult<bool> {
+        Ok(false)
+    }
+    /// Fails if Spul may have missed what the screen in front set off as it
+    /// started, so that nothing tells when it has settled.
+    async fn watched(&self) -> ToolResult<()> {
+        Ok(())
+    }
+    /// Names the screen in front, where an app has several.
+    fn screen(&self) -> Option<String> {
+        None
+    }
     /// The language of the browser that shows the app, or `None` if none does:
     /// see [`BrowserSession::language`].
     async fn language(&self) -> ToolResult<Option<String>> {
@@ -139,6 +154,15 @@ impl<B: BrowserSession> App for B {
     }
     async fn show(&self) -> ToolResult<bool> {
         BrowserSession::show(self).await
+    }
+    async fn follow(&self) -> ToolResult<bool> {
+        BrowserSession::follow(self).await
+    }
+    async fn watched(&self) -> ToolResult<()> {
+        BrowserSession::watched(self).await
+    }
+    fn screen(&self) -> Option<String> {
+        self.in_front()
     }
     async fn language(&self) -> ToolResult<Option<String>> {
         BrowserSession::language(self).await
