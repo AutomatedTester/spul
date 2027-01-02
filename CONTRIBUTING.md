@@ -20,6 +20,15 @@ message. To change the protocol:
 Contract changes go in their own small pull request, because all other
 work builds on them.
 
+## The changelog
+
+A change that people who use Spul will notice adds a line to
+[CHANGELOG.md](CHANGELOG.md), under `## Unreleased`: what they can do now, or what
+is fixed, in their words and not the code's. A change that breaks something
+[that Spul promises to keep](docs/versions.md) goes under `### Breaking changes`
+there, with what to do about it. A section has no heading above `###`, and full
+addresses for links, as a release on GitHub shows it by itself.
+
 ## Running everything
 
 ```sh
