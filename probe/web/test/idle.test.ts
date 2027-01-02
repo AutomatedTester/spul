@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { CLICK_AFTER_TOUCH_MS,
   IdleTracker,
   FRAME_LOAD_MS,
   frameSender,
@@ -593,6 +593,38 @@ test("a press stays busy until the button is released", async () => {
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("a finger's tap stays busy until its click, unless the page takes the touch", async () => {
+  const p = installed();
+  const idle = { type: "idle", version: 1 };
+  const finger = { pointerType: "touch", isTrusted: true };
+  const lifts = async (touch: object) => {
+    p.fire("pointerdown", finger);
+    p.fire("touchstart", { isTrusted: true });
+    p.fire("pointerup", finger);
+    p.fire("touchend", touch);
+    p.runTimersOf(0);
+    await tick();
+  };
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  // One that a script sends is not the browser's.
+  p.fire("click", { isTrusted: false, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.fire("click", { isTrusted: true, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true, defaultPrevented: true });
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.runTimersOf(CLICK_AFTER_TOUCH_MS);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
+});
+
 test("a key stays busy until it is released", async () => {
   const p = installed();
   p.fire("keydown");
@@ -866,6 +898,25 @@ test("a page that has already loaded still sends its load mark, then idle", asyn
   assert.deepEqual(sent, [{ type: "busy", reasons: ["load"] }]);
   await tick();
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("what a browser shows for a page that did not load is not waited for", async () => {
+  for (const documentURI of ["about:neterror?e=netOffline", "chrome-error://chromewebdata/"]) {
+    const w = fakeWindow();
+    Object.assign(w.win.document as object, { readyState: "loading", documentURI });
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    t.begin("render");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["load", "render"] });
+    w.fire("DOMContentLoaded");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+    // It says what it hears of, as any page does.
+    t.mark("input");
+    await tick();
+    assert.deepEqual(sent.slice(-2), [{ type: "busy", reasons: ["input"] }, { type: "idle", version: 1 }]);
+  }
 });
 
 test("the blank page Firefox shows between two pages never says it is idle", async () => {

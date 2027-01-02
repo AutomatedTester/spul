@@ -68,6 +68,12 @@ test("summary says which key was pressed, and on what if the test named it", () 
   assert.equal(acted({ intent: "press", key: "Escape", role: "document", name: "Shop" }), "press Escape");
 });
 
+test("summary names the files that were uploaded", () => {
+  const files = [{ path: "photos/oak.png", bytes: 12, hash: "sha256:0" }, { path: "photos/ash.png", bytes: 9, hash: "sha256:1" }];
+  const locator = { role: "button", name: "Add photos" };
+  assert.equal(acted({ intent: "upload", locator, files }), 'upload photos/oak.png, photos/ash.png to button "Add photos"');
+});
+
 test("summary describes each stream in one line", () => {
   const { events } = fixture("checkout-fail");
   const lines = events.map(summary);

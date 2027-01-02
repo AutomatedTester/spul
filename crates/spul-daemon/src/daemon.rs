@@ -17,9 +17,10 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Capability, DivergeParams, Error, ErrorKind,
-        HandleReadParams, HttpSendParams, ItemOutcome, Method, NextCall, Node, Outcome, RunItem,
-        RunPoint, RunResult, SessionClient, SessionForkParams, SessionForkResult, SessionNewParams,
-        SessionNewResult, SessionPromoteParams, SessionPromoteResult, SessionRef, SessionSnapshot,
+        HandleReadParams, HttpSendParams, ItemOutcome, Method, NextCall, Node, Outcome,
+        RequestListParams, RequestListResult, RunItem, RunPoint, RunResult, SentRequest,
+        SessionClient, SessionForkParams, SessionForkResult, SessionNewParams, SessionNewResult,
+        SessionPromoteParams, SessionPromoteResult, SessionRef, SessionSnapshot,
         TimelineQueryParams, TreeGetParams, TreeOp,
     },
     timeline::{Event, Stream},
@@ -28,7 +29,7 @@ use spul_protocol::{
 use crate::{
     bound::{self, DEFAULT_MAX_BYTES},
     capability_denied,
-    engine::{Engine, EngineResult, ForkPoint, KeptRun, Session},
+    engine::{Engine, EngineResult, ForkPoint, KeptRun, Sent, Session},
     handle::{Handle, Part, Stash},
     promote::{self, Header, Step},
     Dispatch,
@@ -874,6 +875,21 @@ impl Daemon {
         }
     }
 
+    /// `request.list`: the requests of a run, as many as fit. A body goes
+    /// behind a handle when it is not text or would take more than half of
+    /// the reply, so that one upload does not push out all the rest.
+    async fn request_list(&self, params: RequestListParams) -> EngineResult<Value> {
+        let budget = params.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
+        let sent = self.engine.requests(&params).await?;
+        let requests = sent.into_iter().map(|s| listed(s, &params.run, budget / 2));
+        let result = RequestListResult {
+            requests: requests.collect(),
+            bytes: 0,
+            handles: Vec::new(),
+        };
+        self.bounded(result, &["/requests"], Some(budget))
+    }
+
     /// `handle.read`: the part a handle names, cut to fit like any reply.
     async fn handle_read(&self, params: HandleReadParams) -> EngineResult<Value> {
         let budget = params.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
@@ -958,6 +974,28 @@ impl Daemon {
                 let (_, bytes) = file?.ok_or_else(gone)?;
                 let media_type = "application/octet-stream".into();
                 stored_bytes(&params.handle, &bytes, media_type, budget)
+            }
+            Handle::Body { run, seq } => {
+                let whole = RequestListParams {
+                    run,
+                    url: None,
+                    method: None,
+                    max_bytes: None,
+                };
+                let sent = self.engine.requests(&whole).await.map_err(|e| {
+                    if e.data.kind == ErrorKind::NotFound {
+                        gone()
+                    } else {
+                        e
+                    }
+                })?;
+                let sent = sent.into_iter().find(|s| s.seq == seq);
+                let body = sent.and_then(|s| s.body).ok_or_else(gone)?;
+                let kind = match std::str::from_utf8(&body) {
+                    Ok(_) => "text/plain;charset=utf-8",
+                    Err(_) => "application/octet-stream",
+                };
+                stored_bytes(&params.handle, &body, kind.into(), budget)
             }
             Handle::Stash { daemon, n, offset } => {
                 let part = self.stash.get(&daemon, n).ok_or_else(gone)?;
@@ -1461,9 +1499,7 @@ impl Daemon {
                 let result = self.engine.contract_check(params).await?;
                 self.bounded(result, &["/findings"], budget)
             }
-            Method::RequestList => {
-                Err(spul_protocol::tool::ToolError::NotImplemented("request.list").into())
-            }
+            Method::RequestList => self.request_list(decode(method, params)?).await,
             Method::HandleRead => self.handle_read(decode(method, params)?).await,
             Method::SessionFork => self.session_fork(decode(method, params)?).await,
             Method::GraphGaps => {
@@ -1483,6 +1519,43 @@ impl Daemon {
                 )
             }
         }
+    }
+}
+
+/// A request as `request.list` gives it, with a body that takes up to
+/// `longest` bytes of the reply in it.
+fn listed(sent: Sent, run: &str, longest: u64) -> SentRequest {
+    let (mut json, mut text, mut handle) = (None, None, None);
+    if let Some(body) = sent.body {
+        // No body is shorter as text in a reply than it was.
+        let short = Some(body).filter(|body| body.len() as u64 <= longest);
+        let body = short.and_then(|body| String::from_utf8(body).ok());
+        let value = body.map(|body| match serde_json::from_str(&body) {
+            Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
+            _ => Value::String(body),
+        });
+        // It can be longer: a control character takes six bytes.
+        match value.filter(|value| value.to_string().len() as u64 <= longest) {
+            Some(Value::String(body)) => text = Some(body),
+            Some(value) => json = Some(value),
+            None => {
+                let run = run.to_owned();
+                handle = Some(Handle::Body { run, seq: sent.seq }.render());
+            }
+        }
+    }
+    SentRequest {
+        seq: sent.seq,
+        process: sent.process,
+        method: sent.method,
+        url: sent.url,
+        phase: sent.phase,
+        status: sent.status,
+        answered_by: sent.answered_by,
+        json,
+        text,
+        handle,
+        unread: sent.unread.then_some(true),
     }
 }
 

@@ -67,6 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
+import { trackDialogs, trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
@@ -88,6 +89,13 @@ export const INPUT = "input";
 
 /** The busy reason a fresh page starts with, until its load event. */
 export const LOAD = "load";
+
+/**
+ * What a browser shows in place of a page or a frame that did not load. There
+ * is nothing of the app's to wait for in it. Firefox's has no load event, and
+ * Chrome's draws a game without end.
+ */
+const BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
 
 /** What `loading` reports, as the tracker compares it. */
 const ONLY_LOADING = JSON.stringify([LOAD]);
@@ -118,6 +126,7 @@ export class IdleTracker {
   /** Where the page has set off for, and what ends each wait. */
   readonly #leaving = new Set<{ url: string; reason: string; end: () => void }>();
   readonly #stayed: Array<(url: string) => void> = [];
+  #ignoring = false;
   /** What was last reported: "idle", the busy reasons, or nothing yet. */
   #last: string | undefined = "idle";
 
@@ -231,6 +240,12 @@ export class IdleTracker {
     }
   }
 
+  /** Waits for nothing from now on, whatever is pending. */
+  ignore(): void {
+    this.#ignoring = true;
+    this.#schedule();
+  }
+
   /** Says something that is no state of the page's. */
   say(message: Said): void {
     this.#send(message);
@@ -286,7 +301,7 @@ export class IdleTracker {
   }
 
   #reasons(): string[] {
-    return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+    return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
   }
 
   #schedule(): void {
@@ -370,6 +385,7 @@ interface IdleWindow {
     hidden?: boolean;
     querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
+    documentURI?: string;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<HTMLImageElement>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
@@ -1256,6 +1272,9 @@ const BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
 /** How many quiet frames a wheel that has scrolled nothing stays pending. */
 export const WHEEL_FRAMES = 2;
 
+/** How long after a finger lifts its click may come, in real time. */
+export const CLICK_AFTER_TOUCH_MS = 1000;
+
 /**
  * How many frames a wheel that should scroll something stays pending
  * before its scroll starts. Under load Firefox can start the scroll
@@ -1508,6 +1527,7 @@ export function installIdle(
   tracker.addSoon(() => clock.soonDue());
   const virtual = clock.virtual;
   const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+  trackFiles(target, tracker);
 
   // Every fresh probe marks its page, even one that has already loaded:
   // the daemon waits for the mark after each navigation. A frame's load is
@@ -1527,7 +1547,14 @@ export function installIdle(
       // that it was leaving.
       if (isChild) tracker.report();
     };
-    if (win.document.readyState !== "complete") {
+    if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+      const shown = () => {
+        loaded();
+        tracker.ignore();
+      };
+      if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+      else shown();
+    } else if (win.document.readyState !== "complete") {
       win.addEventListener("load", loaded, { once: true });
       // A page that was stopped is complete, but no load event follows.
       if (isChild) {
@@ -1541,6 +1568,7 @@ export function installIdle(
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
   const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+  trackDialogs(target, tracker, setTimeout);
   // Under a real clock nothing tells a timer due now from one due later.
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
   const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
@@ -1936,6 +1964,12 @@ function isLinkHere(n: unknown): boolean {
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
 }
 
+/** Whether a pointer event is of a person's finger. */
+function byFinger(e: unknown): boolean {
+  const pointer = e as { pointerType?: string; isTrusted?: boolean } | undefined;
+  return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
+}
+
 /**
  * Inputs, scrolling, frames and navigation: everything the idle probe
  * watches that is not a timer.
@@ -1997,6 +2031,49 @@ function installInputs(
       );
     }
   };
+  // The browser makes the click of a finger only once it has lifted, in tasks
+  // of its own: it is pending until that click. A page that cancels the touch
+  // gets none, and nor does one whose finger moved: hence the limit.
+  let finger: { end: () => void; clicks: boolean } | undefined;
+  const lift = () => {
+    finger?.end();
+    finger = undefined;
+  };
+  win.addEventListener(
+    "pointerdown",
+    (e?: unknown) => {
+      if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+    },
+    capture,
+  );
+  for (const type of ["touchstart", "touchend"]) {
+    win.addEventListener(
+      type,
+      (e?: unknown) => {
+        const touched = finger;
+        if (!touched) return;
+        // Once every handler has run.
+        setTimeout(() => {
+          if (cancelled(e)) touched.clicks = false;
+          if (type === "touchend" && !touched.clicks && finger === touched) lift();
+        }, 0);
+        if (type === "touchend") {
+          setTimeout(() => {
+            if (finger === touched) lift();
+          }, CLICK_AFTER_TOUCH_MS);
+        }
+      },
+      capture,
+    );
+  }
+  win.addEventListener(
+    "click",
+    (e?: unknown) => {
+      if ((e as { isTrusted?: boolean } | undefined)?.isTrusted !== false) lift();
+    },
+    capture,
+  );
+  for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
   held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
   held("keydown", ["keyup", "pagehide"], "key pressed");
   // A scroll is pending until scrollend. Headless Firefox (no async

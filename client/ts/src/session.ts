@@ -17,11 +17,13 @@ import type {
   SessionClient,
   SessionForkParams,
   SessionPromoteResult,
+  SentRequest,
   SessionSnapshot,
   SnapshotInfo,
   StateExpectation,
   Stream,
 } from "./protocol.ts";
+import { readAll } from "./handles.ts";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -167,6 +169,9 @@ export class Element extends Scope {
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
    * that has the focus, or that text is typed into. */
   press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
+  /** Presses this, picks these files in the dialog that opens, by their paths
+   * from the root of the repository. */
+  upload(...files: string[]): Promise<ActResult> { return act(this.session, { intent: "upload", locator: this.locator, files }); }
 
   #act(intent: Intent, text?: string): Promise<ActResult> {
     return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
@@ -372,6 +377,15 @@ export class Session {
   > {
     if (this.run === undefined) return Promise.reject(new Error("this session has no run to query"));
     return this.caller.call("timeline.query", { run: this.run, ...options });
+  }
+
+  /** What the app's page and services sent so far, such as the email a service
+   * handed to its mail provider: each request once, in order, with its body
+   * in json or text. url may have * in it. See spec/agents.md. */
+  async requests(which: { url?: string; method?: string } = {}): Promise<SentRequest[]> {
+    if (this.run === undefined) throw new Error("this session has no run to read");
+    const { requests, handles } = await this.caller.call("request.list", { run: this.run, ...which });
+    return [...requests, ...(await readAll<SentRequest>(this.caller, handles))];
   }
 
   async end(): Promise<void> {

@@ -1,5 +1,5 @@
 //! Typing into a field that the browser gives parts of its own, such as a date
-//! input: the probe says which keys set it, and whether they did.
+//! input, or a slider: the probe says which keys set it, and whether they did.
 
 use serde_json::Value;
 use spul_protocol::protocol::{Error, ErrorKind, ProbeCommand, ProbeFilling};
@@ -20,11 +20,13 @@ pub(crate) async fn type_into(
     cause: &str,
 ) -> ActResult<bool> {
     let keys = match input(actor, aim, &text).await? {
+        // It has the value already.
+        (Input::Keys { keys }, true) if keys.is_empty() => return Ok(false),
         (Input::Keys { keys }, true) => keys,
         (whole, _) => return type_keys(actor, aim, whole, session, cause).await,
     };
     let (begin, last) = match keys.split_last() {
-        // On the way to a date there are others, as 3 is to 31. A page that
+        // On the way to a date or a slider's value there are others, as 3 is to 31. A page that
         // leaves with one of those did not get this one.
         Some((last, begin)) if !text.is_empty() => (begin.to_vec(), vec![last.clone()]),
         _ => (Vec::new(), keys),
@@ -73,8 +75,9 @@ async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bo
             ),
         )),
         (None, None) => Err(tool_error(format!(
-            "nothing was typed into {role} \"{name}\": either no keys set it, as with a colour, \
-             or it did not get or keep the focus when it was pressed"
+            "nothing was typed into {role} \"{name}\": either no keys set it that Spul knows, as with \
+             a colour or a slider with too many steps, or it did not get or keep the focus when it \
+             was pressed"
         ))),
     }
 }
@@ -87,7 +90,7 @@ async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
     }
     Err(tool_error(format!(
         "{} \"{}\" did not take \"{text}\": the browser shows its parts in an order that Spul \
-         does not know, or the page kept the keys",
+         does not know, or the page kept the keys, drew the field again or set another value",
         aim.role, aim.name
     )))
 }

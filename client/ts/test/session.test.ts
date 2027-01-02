@@ -118,6 +118,15 @@ test("a key goes to an element, or wherever the focus is", async () => {
   );
 });
 
+test("an upload names each file", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass);
+  await session.app.button("Add photos").upload("photos/oak.png", "photos/ash.png");
+  assert.deepEqual(daemon.calls.map((c) => c.params), [
+    { session: session.id, intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["photos/oak.png", "photos/ash.png"] },
+  ]);
+});
+
 test("a role without a name and a test handle are valid locators", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);
@@ -225,6 +234,24 @@ test("a failed action throws SpulFailure", async () => {
   const { daemon, session } = await started();
   daemon.answers.push({ outcome: "fail", received_by: "n9", diff: { from_version: 1, to_version: 1, ops: [] } });
   await assert.rejects(session.app.button("Pay").tap(), SpulFailure);
+});
+
+test("requests() lists what the app sent, with the rest behind a long list's handles", async () => {
+  const { daemon, session } = await started();
+  const sent = (seq: number) => ({ seq, method: "POST", url: "https://mail.test/send", phase: "response", json: { to: `ada${seq}@example.com` } });
+  daemon.answers.push(
+    { requests: [sent(1)], bytes: 90, handles: ["h:s.1.2.0"] },
+    { value: [sent(4)], bytes: 90, handles: [] },
+    { requests: [], bytes: 40, handles: [] },
+  );
+  const all = await session.requests({ url: "https://mail.test/*", method: "POST" });
+  assert.deepEqual(all, [sent(1), sent(4)]);
+  assert.deepEqual(await session.requests(), []);
+  assert.deepEqual(daemon.calls, [
+    { method: "request.list", params: { run: "r1", url: "https://mail.test/*", method: "POST" } },
+    { method: "handle.read", params: { handle: "h:s.1.2.0" } },
+    { method: "request.list", params: { run: "r1" } },
+  ]);
 });
 
 test("tree() and timeline() are one call each, timeline on the session's run", async () => {
