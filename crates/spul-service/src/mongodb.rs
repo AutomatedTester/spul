@@ -225,6 +225,10 @@ impl Server for Mongodb {
         format!("mongodb://127.0.0.1:{}/{database}", self.port)
     }
 
+    fn address(&self) -> Option<String> {
+        Some(format!("127.0.0.1:{}", self.port))
+    }
+
     async fn create_empty(&self, database: &str) -> ToolResult<()> {
         self.ask(database, doc! {"dropDatabase": 1}).await.map(drop)
     }

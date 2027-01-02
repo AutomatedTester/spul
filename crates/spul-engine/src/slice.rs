@@ -2381,6 +2381,7 @@ impl Prepared {
         hub.open(session, hub_clock, connecting);
         let named = redis.iter();
         let named = named.map(|(name, (_, redis))| (redis.address(), name.clone()));
+        let named = named.chain(databases.addresses());
         hub.name_databases(session, named.collect());
         let probe = ProbeAccess {
             url: url.clone(),

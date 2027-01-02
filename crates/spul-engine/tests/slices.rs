@@ -1827,6 +1827,64 @@ async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
+/// Passes over a test, once it is clear that this machine has no MongoDB.
+fn cannot_run_mongodb(e: &Error) {
+    let required = std::env::var("SPUL_REQUIRE_MONGODB").as_deref() == Ok("1");
+    let cannot = e.message.contains("no MongoDB found");
+    assert!(cannot && !required, "{}", e.message);
+    eprintln!("skipped: {}", e.message);
+}
+
+#[tokio::test]
+async fn a_request_settles_once_mongodb_has_what_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../probe/conformance/fixtures/mongodb/shop.mjs");
+    let toml = format!(
+        r#"
+[services.shop]
+start = ["node", '{}']
+runtime = "node"
+port = {}
+database = "orders"
+
+[databases.orders]
+engine = "mongodb"
+variable = "MONGODB_URI"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#,
+        shop.display(),
+        free_port(),
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_mongodb(&e),
+    };
+    api.post("/orders", json!({"customer": "ada"})).await;
+    // Nobody waits for what it writes a second later.
+    api.post("/later", json!({})).await;
+    let asked = || {
+        let events = api.events(Stream::Service).into_iter();
+        let queries = events.filter(|e| e.body["kind"] == "query");
+        let said = queries.map(|e| json!([e.body["database"], e.body["statement"]]));
+        said.collect::<Vec<_>>()
+    };
+    let order = json!(["orders", "insert orders"]);
+    assert_eq!(asked(), std::slice::from_ref(&order));
+    let day = json!({"ms": 86_400_000});
+    api.call(Method::ClockAdvance, day).await.unwrap();
+    let line = json!(["orders", "insert lines"]);
+    let all = [order].into_iter().chain(vec![line; 5]);
+    assert_eq!(asked(), all.collect::<Vec<_>>());
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
 #[tokio::test]
 async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time() {
     let databases = "database = [\"shop\", \"stock\"]\n\n\
@@ -1836,12 +1894,7 @@ async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time(
         let dir = repo(&format!("{BOTH}{clock}"), databases);
         let api = match start(dir.path()).await {
             Ok(api) => api,
-            Err(e) => {
-                let required = std::env::var("SPUL_REQUIRE_MONGODB").as_deref() == Ok("1");
-                let cannot = e.message.contains("no MongoDB found");
-                assert!(cannot && !required, "{}", e.message);
-                return eprintln!("skipped: {}", e.message);
-            }
+            Err(e) => return cannot_run_mongodb(&e),
         };
         let reply = api.send("pricing", "GET", "/databases").await;
         let wanted = json!({"SHOP_DATABASE_URL": "shop", "STOCK_DATABASE_URL": "stock"});

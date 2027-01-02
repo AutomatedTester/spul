@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
+import { FakeDaemon, type Connection, type Message, type RecordMessage, type WorkMessage } from "../src/daemon.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
 import { remove } from "../src/postgres.ts";
 import { command, findRedis, freePort, startRedis, type Redis } from "../src/redis.ts";
@@ -358,6 +358,17 @@ test("node-redis: a subscription is not work", async (t) => {
   await post("/subscribe");
   assert.deepEqual(said(conn), []);
   await idle(conn);
+});
+
+test("node-redis: a client that tries again and again to connect is not work", async (t) => {
+  const { conn, post } = await shop(t, "node-redis");
+  await post("/cache");
+  await idle(conn);
+  const before = conn.messages.length;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const since = conn.messages.slice(before).filter((m) => m.type === "work") as WorkMessage[];
+  assert.deepEqual(since.flatMap((w) => w.items.filter((it) => it.kind !== "timer")), []);
+  assert.ok((await post("/tries")) > 1);
 });
 
 test("node-redis: a client in a hurry waits by the clock as well", async (t) => {
