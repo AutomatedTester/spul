@@ -158,7 +158,7 @@ npx spul ci
 `--filter` builds and tests only the targets whose id has a text in it, such as
 `npm:@acme/shop`. The first lines that `spul ci` prints, of the build, have the
 ids. Give each machine a part, and let one take the rest, so that a package you
-add later is tested as well:
+add later is tested as well. The tests of one package stay together:
 
 ```yaml
     strategy:

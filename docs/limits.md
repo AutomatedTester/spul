@@ -58,6 +58,17 @@ and where, is in [Supported frameworks](frameworks.md).
   - [Cypress](coming-from-cypress.md): as it is, in Firefox only. Its runs in
     Chrome, Edge and Electron are not recorded.
   - Playwright and Puppeteer: not at all.
+- **Tests that start the same server run one at a time.** Each service in
+  `spul.toml` has one fixed port, so two tests cannot both have it. In the
+  `test` script, `--test-concurrency=1` sees to that. Tests of a page that
+  needs no service can run at the same time.
+- **No saved sign-in for an app whose server Spul starts.** A test cannot start
+  from a saved state there, so each test signs in. It can where fixtures
+  stand in for the server, or tapes of one that Spul did not start.
+- **`spul test` runs whole packages.** `--filter` picks them by name, and
+  `--affected` leaves out those that a change does not reach. You cannot name
+  one test to run, and the browser has no window to watch.
+  Afterwards, `spul view` shows what it did.
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role. A test cannot take the first or the

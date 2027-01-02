@@ -8,8 +8,8 @@ next.
 | 1: Record | [Your WebDriver suite, run by `spul record`](#record-the-suite-you-have) | Nothing | A timeline of every run, and the live view |
 | 2: Probe | Spul's probe in the page, and tests moved to Spul's client one by one | Nothing, unless it has background work of its own to declare | Tests that know when the app is settled, with no waits or retries |
 | 3: Network | Tapes, recorded once and then replayed | A back end that tapes can stand in for | Runs that do not need live services |
-| 4: Clock and data | A virtual clock, and a saved starting state for each test | Time read through the platform's own calls | Runs that repeat exactly, and the first divergence when one fails |
-| 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
+| 4: Clock and data | A virtual clock. Also a saved starting state for each test, [unless Spul starts your app's server](limits.md#your-tests) | Time read through the platform's own calls | Runs that repeat exactly, and the first divergence when one fails |
+| 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are. A line in `spul.toml` if [a server reads what another package builds](#a-server-that-reads-what-another-package-builds) | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
 
 ## Record the suite you have
 
@@ -151,6 +151,23 @@ Do not fall back to a live address when the variable is missing: with its name
 misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
+
+## A server that reads what another package builds
+
+When the app that `[world]` starts or serves changes, `spul test --affected` and
+`spul watch` build it and run the tests that open it. What they cannot see is a
+server that reads the files of another package by their path, when neither
+`spul.toml` nor the server's own `package.json` names that package. One in
+Express that serves `../web/dist` is like that. Say so for the package of the
+tests:
+
+```toml
+[build.targets."npm:e2e"]
+deps = ["npm:web"]
+```
+
+Then a change in `web` builds it and runs those tests. Without the line they are
+left out. The names are the ones that `spul build` prints.
 
 ## Setting up an app in a web framework
 
