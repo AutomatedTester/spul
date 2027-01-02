@@ -22,6 +22,7 @@ import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
 import { followQueueKeys, followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
 import { instrumentIoredis, type RedisModules } from "./ioredis.ts";
 import { instrumentNodeRedis, type NodeRedisModules } from "./node-redis.ts";
+import { findMysql } from "./mysql.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -285,6 +286,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   const quiet = (client: object) => (asking.getStore() ?? (pgBossOwn(client) ? "pg-boss" : "application")) === "pg-boss";
   const unasked = <T>(open: () => T) => asking.run(undefined, open);
   onModule("pg", (pg: Parameters<typeof instrumentPg>[0]) => instrumentPg(pg, { ...httpProbe, quiet, unasked }));
+  findMysql({ ...httpProbe, clock, own, escaped });
   const sqliteProbe = { ...httpProbe, escaped, ...(clock && { virtual: now }) };
   onModule("better-sqlite3", (Database: Parameters<typeof instrumentBetterSqlite>[0]) => instrumentBetterSqlite(Database, sqliteProbe));
   onModule("node:sqlite", (sqlite: Parameters<typeof instrumentNodeSqlite>[0]) => instrumentNodeSqlite(sqlite, sqliteProbe));

@@ -222,6 +222,8 @@ export type ProbeCommand =
   | { type: "mark"; reason?: "input" | "lifecycle" }
   /** Moves the page's virtual clock to to_ms (a Date.now value), running what falls due. */
   | { type: "clock.advance"; to_ms: number }
+  /** Puts the clock of a page that began too early at to_ms. Its timers have as long to go as before. */
+  | { type: "clock.set"; to_ms: number }
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
   | { type: "navigation.ended"; url: string; download?: boolean }
@@ -318,6 +320,7 @@ export interface ProbeReplies {
   "import.ended": null;
   "answer.taken": boolean | null;
   "clock.advance": ProbeClockState;
+  "clock.set": ProbeClockState;
   "clock.now": ProbeClockState;
 }
 

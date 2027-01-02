@@ -107,13 +107,16 @@ framework's own build uses), the test depends on the package's build instead,
 as with `file`, and the directory need not be there before it. A `dir` that is not there is a tool error
 that says so.
 
-One request is the browser's, not the app's: a browser's own request for
-`/favicon.ico`, which no element, script or navigation asked for (Firefox
-makes one for each page; Chrome headless does not). When nothing above
-answers it, it gets an empty `404`, is never refused and is never written
-to a tape, so a tape recorded in one browser replays in the other. A
-favicon the page itself asks for, through `<link rel="icon">` or `<img>`,
-is the app's and follows the order above.
+One request is the browser's, not the app's: a browser's own request for a
+page's icon, which it makes when it likes, so that one run may have it and
+the next not. That is the icon of a `<link rel="icon">`, or `/favicon.ico`
+where no element, script or navigation asked for it. It is not recorded. A
+fixture or a pass-through host answers it. A tape or a service does not, and
+no fault counts it, as that would change what the page gets. With no other
+answer it gets an empty `404`. It is never refused and never written to a
+tape, so a tape recorded in one browser replays in the other. An icon that
+the page itself asks for, through `<img>` or `fetch`, is the app's and
+follows the order above.
 
 A request that reaches the network without passing the gate (a gap in the
 browser's interception) is a tool error naming it, never a pass.
@@ -174,7 +177,7 @@ A document's own response (a navigation's) is never held: the new page
 replaces the one the waiting responses were for. Responses from the real
 network (pass-through, and every request in record mode) are not held:
 their timing is already declared nondeterminism. Nor is the empty `404`
-for a browser's own request for `/favicon.ico`. A response still held when the test
+for a browser's own request for a page's icon. A response still held when the test
 ends is released then, all at once, like any other request the gate
 still holds.
 
@@ -631,7 +634,9 @@ seed=<the seed module's dependency hash, or empty>
 ```
 
 joined by `\n`. For a MongoDB database that starts empty that is
-`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`.
+`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`,
+and for a SQLite one with the migrations above
+`sha256:4c4df4daba67da3fabf648dd11cd4167d88a44f76fd2247c09b00693734fb0bf`.
 
 `world::database_inputs`, `world::redis_inputs`, `world::engine_inputs` and
 `world::fold_databases` in Rust, and `databaseInputs`, `redisInputs`,
@@ -656,7 +661,8 @@ it is a file with every database on its server but MongoDB's own: their
 collections and views, the options and indexes of each, and the documents. For
 a MySQL or MariaDB database it is a file with the statements that make it again,
 as the server's own dump program writes them, with its triggers, routines and
-events. A
+events. For a SQLite database it is a copy of its file, which a restore writes
+back through SQLite, with the connections left open. A
 snapshot without `databases` holds browser state only, and server state comes from tapes.
 
 The `[world]` table's `snapshot`, after the test's overrides, names the

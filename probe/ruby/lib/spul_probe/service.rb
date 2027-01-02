@@ -11,6 +11,7 @@ require_relative "pollers"
 require_relative "postgres"
 require_relative "seeded_random"
 require_relative "sidekiq"
+require_relative "sqlite"
 require_relative "virtual_time"
 require_relative "work"
 
@@ -133,6 +134,7 @@ module SpulProbe
         Http.install
         Outside.install
         Postgres.install
+        Sqlite.install
         Trace.install
         Process.singleton_class.prepend(Fork)
       end
