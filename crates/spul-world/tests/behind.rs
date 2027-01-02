@@ -142,9 +142,11 @@ async fn behind_with(
             services: BTreeMap::from([
                 ("cart".into(), service(port, true)),
                 ("pricing".into(), service(1, false)),
+                ("clockless".into(), service(port, true)),
             ]),
             code: (mode == Mode::Record).then(|| "sha256:c0de".into()),
             now_ms: Some(0.0),
+            real_time: ["clockless".to_owned()].into(),
             outside: None,
         },
         observer,
@@ -264,6 +266,38 @@ async fn a_cookie_lasts_until_its_service_s_clock_says_it_is_over() {
     b.gate.set_now(3_600_000.0);
     let got = b.eval(&after("/remember")).await;
     assert!(!signed_in(&got), "{got}");
+    b.interceptor.stop().await;
+}
+
+#[tokio::test]
+async fn a_tape_has_how_long_a_cookie_lasts_as_no_clock_is_there_to_say_it_later() {
+    let Some(b) = recorded(json!({})).await else {
+        return;
+    };
+    b.eval("fetch('/remember').then(r => r.text())").await;
+    b.interceptor.stop().await;
+    let taped = b.gate.take_recorded().unwrap();
+    let headers = taped.entries.last().unwrap().response.headers.clone();
+    let set = json!(headers.unwrap()["set-cookie"]);
+    let set = set.as_str().unwrap();
+    assert!(set.ends_with("01:00:00 GMT; Max-Age=3600"), "{set}");
+}
+
+#[tokio::test]
+async fn a_service_with_no_probe_dates_its_cookies_by_real_time() {
+    let Some(b) = behind(json!({})).await else {
+        return;
+    };
+    within(navigate(
+        b.browser.bidi(),
+        b.browser.context(),
+        "http://clockless/",
+    ))
+    .await;
+    let got = b
+        .eval("fetch('/remember').then(() => fetch('/home')).then(r => r.text())")
+        .await;
+    assert!(!got.to_string().contains("sid=ada"), "{got}");
     b.interceptor.stop().await;
 }
 
