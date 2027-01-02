@@ -61,8 +61,9 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role.
-- **Its actions are tap, type, choose, scroll and hover.** There is none yet to
-  drag something, to choose a file for an upload or to press a key by itself.
+- **Its actions are tap, type, choose, check, uncheck, press, upload, scroll and
+  hover.** There is none yet to drag something, or to click twice, with the right
+  button or with a key held.
 - **A link with a `download` attribute** asks for its file without Chrome telling
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page
