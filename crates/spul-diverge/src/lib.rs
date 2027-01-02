@@ -737,7 +737,7 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
         })
         .collect();
     let (shown_a, shown_b) = show(at_a, at_b);
-    let line = line::report(
+    let (line, values) = line::report(
         kind,
         asked(at_a, at_b).as_ref(),
         &run.run.id,
@@ -762,8 +762,8 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
             baseline_after,
         },
         causes: (!causes.is_empty()).then_some(causes),
-        now: None,
-        was: None,
+        now: values.as_ref().map(|(now, _)| now.clone()),
+        was: values.map(|(_, was)| was),
     });
     result
 }

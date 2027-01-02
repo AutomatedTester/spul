@@ -27,6 +27,7 @@ mod gate;
 mod git;
 pub mod home;
 mod kept;
+mod misses;
 mod native;
 mod promote;
 mod quiet;
@@ -67,10 +68,10 @@ use spul_protocol::{
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, BuildRunParams,
         Capability, ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
-        DivergeResult, Error, ErrorKind, HttpSendParams, HttpSendResult, ItemOutcome, Method,
-        NextCall, Node, Outcome, ProbeAccess, RequestListParams, RunItem, SessionClient,
-        SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotRestoreParams,
-        SnapshotSaveParams, TestRunParams, TimelineQueryParams,
+        DivergeResult, Error, ErrorKind, FirstChange, HttpSendParams, HttpSendResult, ItemOutcome,
+        Locator, Method, NextCall, Node, Outcome, ProbeAccess, RequestListParams, RunItem,
+        SessionClient, SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey,
+        SnapshotRestoreParams, SnapshotSaveParams, TestRunParams, TimelineQueryParams,
     },
     timeline::{Event, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
@@ -116,6 +117,8 @@ pub struct Wired {
     /// What each run that is not kept yet has to leave out, by its id: the
     /// table can change before its session ends.
     redactors: Mutex<HashMap<String, Redactor>>,
+    /// What the tests looked for and did not find.
+    misses: Arc<misses::Misses>,
     /// The inputs the tests that open sessions run on, when the build
     /// driver said (see [`Wired::with_dep_hash`]).
     dep_hash: Option<Hash>,
@@ -228,6 +231,7 @@ impl Wired {
             shared,
             world,
             redactors: Mutex::default(),
+            misses: Arc::default(),
             dep_hash: None,
             pages: Arc::new(components::Pages::new(&root)),
             fresh: None,
@@ -279,7 +283,9 @@ impl Wired {
     pub async fn first_divergences(&self, items: Vec<RunItem>, runs: &[String]) -> Vec<RunItem> {
         let (store, root, runs) = (self.store.clone(), self.root.clone(), runs.to_vec());
         let fallback = items.clone();
-        tokio::task::spawn_blocking(move || first_divergences(&store, &root, items, &runs, None))
+        let misses = self.misses.clone();
+        let explained = move || first_divergences(&store, &root, &misses, items, &runs, None);
+        tokio::task::spawn_blocking(explained)
             .await
             .unwrap_or(fallback)
     }
@@ -444,6 +450,7 @@ impl Wired {
             Redactor::of(world.as_ref()),
         );
         let (store, root) = (self.store.clone(), self.root.clone());
+        let misses = self.misses.clone();
         let report = tokio::task::spawn_blocking(move || {
             let turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             // Under the run turn, so another test run's runs are not
@@ -460,7 +467,8 @@ impl Wired {
                     .map(|r| r.id.clone())
                     .filter(|id| !before.contains(id))
                     .collect();
-                report.items = first_divergences(&store, &root, report.items, &made, Some(&all));
+                report.items =
+                    first_divergences(&store, &root, &misses, report.items, &made, Some(&all));
             }
             drop(turn);
             Ok(report)
@@ -696,7 +704,14 @@ impl Engine for Wired {
         session: &Session,
         params: ActPerformParams,
     ) -> EngineResult<ActPerformResult> {
-        self.browsers.act(session, params).await
+        let looked_for = params.clone();
+        let result = self.browsers.act(session, params).await;
+        if let Err(e) = &result {
+            let drop = looked_for.to.as_ref();
+            let all: Vec<&Locator> = looked_for.locator.iter().chain(drop).collect();
+            self.misses.error(&session.run, &all, e);
+        }
+        result
     }
 
     async fn tree(&self, session: &Session) -> EngineResult<(u64, Node)> {
@@ -708,7 +723,14 @@ impl Engine for Wired {
         session: &Session,
         params: AssertStateParams,
     ) -> EngineResult<AssertResult> {
-        self.browsers.assert_state(session, params).await
+        let looked_for = params.locator.clone();
+        let result = self.browsers.assert_state(session, params).await;
+        let all: Vec<&Locator> = looked_for.iter().collect();
+        match &result {
+            Ok(checked) => self.misses.check(&session.run, &all, checked),
+            Err(e) => self.misses.error(&session.run, &all, e),
+        }
+        result
     }
 
     async fn assert_history(
@@ -1142,6 +1164,7 @@ fn no_baseline(run: &Run) -> String {
 fn first_divergences(
     store: &Store,
     root: &Path,
+    misses: &misses::Misses,
     items: Vec<RunItem>,
     runs: &[String],
     all: Option<&[Run]>,
@@ -1175,7 +1198,7 @@ fn first_divergences(
                 }
                 return item;
             }
-            if item.outcome != ItemOutcome::Fail {
+            if item.outcome == ItemOutcome::Skipped {
                 return item;
             }
             let of_test = || {
@@ -1189,15 +1212,32 @@ fn first_divergences(
             else {
                 return item;
             };
+            let mut details = item.details.take().unwrap_or_default();
+            details.run = Some(run.id.clone());
+            if item.outcome == ItemOutcome::ToolError {
+                item.details = Some(details);
+                return item;
+            }
+            if let Some(reason) = &item.reason {
+                misses.tell(&run.id, reason, &mut details);
+            }
             let params = DivergeParams {
                 run: run.id.clone(),
                 baseline: None,
                 max_bytes: None,
             };
             let earlier = all.map(|all| before(all, &infos, run));
-            let note = match diverge_among(store, root, &params, earlier.as_deref()) {
+            let has_passed = |r: &Run| r.test == run.test && r.outcome == RunOutcome::Pass;
+            let compared = diverge_among(store, root, &params, earlier.as_deref());
+            let note = match compared {
                 Ok(result) => match result.first {
                     Some(first) => {
+                        details.changed = Some(FirstChange {
+                            baseline: result.baseline.clone(),
+                            line: first.line.clone(),
+                            now: first.now,
+                            was: first.was,
+                        });
                         let mut note = format!(
                             "first divergence from {} in run {}: {}",
                             result.baseline, run.id, first.line
@@ -1214,6 +1254,15 @@ fn first_divergences(
                     }
                     None => format!("run {} matches its baseline {}", run.id, result.baseline),
                 },
+                // A test that has never passed, as each is while it is written:
+                // there is nothing to compare, and nobody thought there was.
+                Err(e)
+                    if e.data.kind == ErrorKind::NotFound
+                        && !earlier.iter().flatten().any(has_passed) =>
+                {
+                    item.details = Some(details);
+                    return item;
+                }
                 Err(e) if e.data.kind == ErrorKind::NotFound => {
                     format!(
                         "run {} has no accepted baseline: {}",
@@ -1229,6 +1278,7 @@ fn first_divergences(
                 Some(reason) => format!("{reason}; {note}"),
                 None => note,
             });
+            item.details = Some(details);
             item
         })
         .collect()

@@ -317,7 +317,11 @@ pub(crate) fn with_causes(line: String, causes: &[Cause], left_out: usize) -> St
     out + &last
 }
 
-/// The difference in one line. `request` is the one that a query was for.
+/// The value that differs, in the run and in the baseline.
+pub(crate) type Values = Option<(String, String)>;
+
+/// The difference in one line, and the value that differs where one does.
+/// `request` is the one that a query was for.
 pub(crate) fn report(
     kind: DivergenceKind,
     request: Option<&Event>,
@@ -325,7 +329,8 @@ pub(crate) fn report(
     baseline: &str,
     event: Option<(&Event, &Value)>,
     counterpart: Option<(&Event, &Value)>,
-) -> String {
+) -> (String, Values) {
+    let mut differ = None;
     // Each event with what the comparison compared of it, so the line names
     // the field that broke the match.
     let (event, compared_e) = (event.map(|(e, _)| e), event.map(|(_, v)| v));
@@ -348,10 +353,12 @@ pub(crate) fn report(
                     let path = cut(&path, MAX_PART);
                     let lead = subject(e).map_or(String::new(), |s| format!("{s}{during}: "));
                     let (x, y) = values(x, y);
-                    format!(
+                    let line = format!(
                         "{at}: {lead}{path} is {x}; the baseline {baseline} had {y} at event {}",
                         c.seq
-                    )
+                    );
+                    differ = Some((x, y));
+                    line
                 }
                 None => format!(
                     "{at}: {}; the baseline {baseline} had event {} ({}): {}",
@@ -383,5 +390,5 @@ pub(crate) fn report(
         ),
         _ => format!("{run} differs from the baseline {baseline}"),
     };
-    one_line(line)
+    (one_line(line), differ)
 }

@@ -141,6 +141,7 @@ export class Scope {
   img(name?: Name): Element { return this.role("img", name); }
   link(name?: Name): Element { return this.role("link", name); }
   list(name?: Name): Element { return this.role("list", name); }
+  listitem(name?: Name): Element { return this.role("listitem", name); }
   navigation(name?: Name): Element { return this.role("navigation", name); }
   region(name?: Name): Element { return this.role("region", name); }
   row(name?: Name): Element { return this.role("row", name); }

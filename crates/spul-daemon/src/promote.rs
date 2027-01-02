@@ -110,6 +110,49 @@ fn rest(params: &Value) -> Map<String, Value> {
     map
 }
 
+/// The roles that the client has a method of the same name for.
+const METHODS: &[&str] = &[
+    "alert",
+    "button",
+    "checkbox",
+    "dialog",
+    "heading",
+    "img",
+    "link",
+    "list",
+    "listitem",
+    "navigation",
+    "region",
+    "row",
+    "searchbox",
+    "status",
+    "table",
+    "textbox",
+    "tree",
+    "treeitem",
+];
+
+/// How a person writes what finds `locator`, from the app on, as in
+/// `listitem("Mug").button("Add")`. `None` for a test handle, which tests do
+/// not use.
+pub fn spoken(locator: &Locator) -> Option<String> {
+    let role = locator.role.as_deref()?;
+    let name = match (&locator.name, &locator.contains) {
+        (Some(name), _) => lit(name),
+        (None, Some(part)) => format!("{{ contains: {} }}", lit(part)),
+        (None, None) => String::new(),
+    };
+    let own = match (METHODS.contains(&role), name.is_empty()) {
+        (true, _) => format!("{role}({name})"),
+        (false, true) => format!("role({})", lit(role)),
+        (false, false) => format!("role({}, {name})", lit(role)),
+    };
+    Some(match &locator.within {
+        Some(within) => format!("{}.{own}", spoken(within)?),
+        None => own,
+    })
+}
+
 /// The client expression that finds `locator`, or why a promoted test
 /// cannot find it.
 fn element(locator: &Locator) -> Result<String, Error> {
@@ -353,4 +396,45 @@ pub fn typescript(header: &Header, steps: &[Step]) -> Result<String, Error> {
         lit(header.test)
     ));
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locator_is_spoken_as_a_person_writes_it() {
+        let read = |json: &str| spoken(&serde_json::from_str(json).unwrap());
+        let said = |json: &str| read(json).unwrap();
+        assert_eq!(
+            said(
+                r#"{"role":"button","name":"Add \"it\"","within":{"role":"listitem","name":"Mug"}}"#
+            ),
+            r#"listitem("Mug").button("Add \"it\"")"#
+        );
+        assert_eq!(said(r#"{"role":"cell"}"#), r#"role("cell")"#);
+        assert_eq!(
+            said(r#"{"role":"cell","contains":"3"}"#),
+            r#"role("cell", { contains: "3" })"#
+        );
+        assert_eq!(said(r#"{"role":"list"}"#), "list()");
+        assert_eq!(
+            read(r#"{"role":"button","name":"a","within":{"handle":"n1"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn the_client_has_a_method_for_each_role_it_is_said_to() {
+        let client = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../client/ts/src/session.ts"
+        );
+        let client = std::fs::read_to_string(client).unwrap();
+        for role in METHODS {
+            let method =
+                format!("  {role}(name?: Name): Element {{ return this.role(\"{role}\", name); }}");
+            assert!(client.contains(&method), "{role}");
+        }
+    }
 }
