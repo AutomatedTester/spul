@@ -44,6 +44,7 @@ use spul_protocol::{
 
 use crate::driver::Config;
 use crate::npm::{Npm, Reports};
+use crate::pick::Pick;
 use crate::world::{closure, normalize};
 use crate::{
     angular, files, junit, one_by_one, vite, BuildAdapter, Commands, Target, TargetKind, Timed,
@@ -670,8 +671,11 @@ impl Components {
         target: &str,
         c: &Component,
         dep_hash: Option<&str>,
+        pick: Option<&Pick>,
     ) -> ToolResult<Vec<RunItem>> {
-        let tests = c.tests.clone().unwrap_or_default();
+        let root = normalize(&self.root);
+        let mut tests = c.tests.clone().unwrap_or_default();
+        tests.retain(|t| pick.map_or(true, |p| p.keeps_file(&normalize(&root.join(t)))));
         if tests.is_empty() {
             return Ok(Vec::new());
         }
@@ -681,8 +685,11 @@ impl Components {
         }
         let reports = Reports::new()?;
         let mut cmd = Command::new("node");
-        cmd.arg("--test")
-            .arg(format!("--test-reporter={}", reports.reporter_url()))
+        cmd.arg("--test");
+        if let Some(pattern) = pick.and_then(|p| p.pattern(target)) {
+            cmd.arg(format!("--test-name-pattern=/{pattern}/"));
+        }
+        cmd.arg(format!("--test-reporter={}", reports.reporter_url()))
             .arg("--test-reporter-destination=stdout")
             .args(&tests)
             .current_dir(&self.root)
@@ -702,7 +709,12 @@ impl Components {
                 format!("{target}::{}", parts.join(" > "))
             })?);
         }
-        if found.is_empty() {
+        if let Some(pick) = pick {
+            found.retain(|i| pick.keeps(i, &root));
+            if found.is_empty() && !out.status.success() {
+                found.push(item(target, ItemOutcome::Fail, Some(failure(&out))));
+            }
+        } else if found.is_empty() {
             found.push(if out.status.success() {
                 item(target, ItemOutcome::Pass, None)
             } else {
@@ -715,7 +727,12 @@ impl Components {
         Ok(found)
     }
 
-    fn test_at(&self, targets: &[String], dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+    fn test_at(
+        &self,
+        targets: &[String],
+        dep_hash: Option<&str>,
+        pick: Option<&Pick>,
+    ) -> ToolResult<Vec<RunItem>> {
         let mut items = Vec::new();
         for t in targets {
             let (name, c) = self.component(t)?;
@@ -735,7 +752,7 @@ impl Components {
                 ));
                 continue;
             }
-            items.extend(self.run_tests(t, &c, dep_hash)?);
+            items.extend(self.run_tests(t, &c, dep_hash, pick)?);
         }
         Ok(items)
     }
@@ -877,7 +894,7 @@ impl BuildAdapter for Components {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        self.test_at(targets, None)
+        self.test_at(targets, None, None)
     }
 
     fn test_hashed_nodes(
@@ -893,8 +910,25 @@ impl BuildAdapter for Components {
 
     fn test_timed_nodes(&self, nodes: &[&[String]], hashes: &[&str]) -> Vec<Timed> {
         one_by_one(nodes, hashes, |targets, hash| {
-            self.test_at(targets, Some(hash))
+            self.test_at(targets, Some(hash), None)
         })
+    }
+
+    /// Each component's test files, which can be among those of a package.
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        let root = normalize(&self.root);
+        let config = self.config()?;
+        let tests = config.iter().flat_map(|(name, c)| {
+            let files = c.tests.iter().flatten();
+            files.map(move |t| (format!("{PREFIX}{name}"), t))
+        });
+        Ok(tests
+            .map(|(id, t)| (id, normalize(&root.join(t))))
+            .collect())
+    }
+
+    fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
+        self.test_at(targets, Some(hash), Some(pick))
     }
 }
 
