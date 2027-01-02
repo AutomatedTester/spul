@@ -100,3 +100,43 @@ test("a link to a run that is nowhere says so, and one that could not be looked 
   await view.follow("#run=newer");
   assert.equal(view.alert(), "Could not load runs: the server is gone");
 });
+
+/** An answer that waits until it is let go. */
+function held(value: unknown): { answer: Answer; release: () => void } {
+  let release = (): void => {};
+  const gate = new Promise<void>((done) => { release = done; });
+  return { answer: async () => { await gate; return new Response(JSON.stringify(value)); }, release: () => release() };
+}
+
+const COMPARED = "First divergence from checkout-pass";
+
+test("a run is shown before its comparison is done, and a link followed meanwhile opens", async () => {
+  const answers = serving("checkout-fail", "checkout-pass");
+  const comparison = held(fixture("checkout-fail").divergence);
+  answers["checkout-fail/diverge.json"] = comparison.answer;
+  const view = await page("#run=checkout-fail", answers);
+  assert.deepEqual(view.headings(), ["Run checkout-fail"]);
+  assert.ok(!view.parts().includes(COMPARED));
+
+  await view.follow("#run=checkout-pass");
+  assert.deepEqual(view.headings(), ["Run checkout-pass"]);
+  comparison.release();
+  await view.settle();
+  assert.deepEqual(view.headings(), ["Run checkout-pass"]);
+  assert.ok(!view.parts().includes(COMPARED), "the comparison is of another run");
+  assert.match(view.location.hash, /^#run=checkout-pass&/);
+});
+
+test("a run on screen gets its comparison though another could not be opened", async () => {
+  const answers = serving("checkout-fail", "checkout-pass");
+  const comparison = held(fixture("checkout-fail").divergence);
+  answers["checkout-fail/diverge.json"] = comparison.answer;
+  answers["checkout-pass/events.jsonl"] = () => new Response("", { status: 503 });
+  const view = await page("#run=checkout-fail", answers);
+  await view.click("checkout-pass");
+  assert.match(view.alert() ?? "", /^Could not load run checkout-pass: /);
+  comparison.release();
+  await view.settle();
+  assert.deepEqual(view.headings(), ["Run checkout-fail"]);
+  assert.ok(view.parts().includes(COMPARED));
+});
