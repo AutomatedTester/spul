@@ -541,6 +541,9 @@ fn looked(value: &Value) -> Option<(Site, Option<Framed>)> {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
     use super::*;
 
     fn click(x: f64, y: f64) -> Value {
@@ -552,6 +555,48 @@ mod tests {
                 {"type": "pointerUp", "button": 0}
             ]
         }])
+    }
+
+    /// A browser that says `times` times that a frame's page is gone, and then
+    /// answers.
+    async fn gone(times: usize) -> BidiClient {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut asked = 0;
+            while let Some(Ok(message)) = client.next().await {
+                let Ok(text) = message.to_text() else { break };
+                let Ok(command) = serde_json::from_str::<Value>(text) else {
+                    break;
+                };
+                asked += 1;
+                let answer = if asked <= times {
+                    json!({"type": "error", "id": command["id"], "error": "unknown error",
+                        "message": "Cannot find context with specified id"})
+                } else {
+                    json!({"type": "success", "id": command["id"], "result":
+                        {"type": "success", "realm": "r", "result": {"type": "number", "value": asked}}})
+                };
+                let answer = Message::Text(answer.to_string().into());
+                client.send(answer).await.unwrap();
+            }
+        });
+        BidiClient::connect(&url).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_changes_its_page_as_it_is_looked_at_is_looked_at_again() {
+        let value = ask(&gone(1).await, "frame", "() => 1", &[]).await.unwrap();
+        assert_eq!(value["value"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_frame_whose_page_stays_gone_is_an_error() {
+        let asked = ask(&gone(usize::MAX).await, "frame", "() => 1", &[]).await;
+        let error = asked.unwrap_err().to_string();
+        assert!(error.contains("Cannot find context"), "{error}");
     }
 
     #[test]
