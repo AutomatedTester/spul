@@ -917,6 +917,13 @@
       "properties": { "session": { "type": "string" } },
       "additionalProperties": false
     },
+    "SessionEndParams": {
+      "description": "Ends a session and finishes its run. failed: the session's test failed, which Spul cannot see when the check was the test's own, such as an assertion library's; the run is then recorded as a fail. Absent or false: the run's outcome is what Spul's own checks found. A test stopped by an error that is Spul's, such as tool_error, did not fail.",
+      "type": "object",
+      "required": ["session"],
+      "properties": { "session": { "type": "string" }, "failed": { "type": "boolean" } },
+      "additionalProperties": false
+    },
     "AppOpenParams": {
       "type": "object",
       "required": ["session", "url"],
