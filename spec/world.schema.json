@@ -250,18 +250,12 @@
       "$ref": "#/$defs/Name"
     },
     "SnapshotDecl": {
-      "description": "How to build a snapshot. setup names the function that builds it: a module path relative to the directory of spul.toml, then optionally # and an export name (the default export when absent). The build graph hashes the module and what it imports; with the device, clock and seed that hash makes the snapshot's inputs (see spec/world.md).",
+      "description": "How to build a snapshot. setup names the function that builds it: a module path relative to the directory of spul.toml, then optionally # and an export name (the default export when absent). The build graph hashes the module and what it imports; with the device, clock and seed that hash makes the snapshot's inputs (see spec/world.md). In a test whose slice runs services, the snapshot holds every database of the slice too. check, written the same way, names a function that looks at the app as a test started from the snapshot would find it: it runs once after the snapshot is saved, and when it throws no test starts from the snapshot.",
       "type": "object",
       "required": ["setup"],
       "properties": {
         "setup": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" },
-        "databases": {
-          "description": "The databases (keys of [databases], spec/services.md) the snapshot captures with the browser state, each as a template database built from its migrations and seed. Without it, the snapshot holds browser state only.",
-          "type": "array",
-          "items": { "$ref": "services.schema.json#/$defs/Name" },
-          "minItems": 1,
-          "uniqueItems": true
-        }
+        "check": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" }
       },
       "additionalProperties": false
     },

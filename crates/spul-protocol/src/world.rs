@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::services::DatabaseEngine;
+use crate::protocol::SessionClient;
 
 pub use crate::timeline::ClockMode;
 
@@ -445,9 +445,10 @@ pub struct Viewport {
 pub struct SnapshotDecl {
     /// A module path relative to `spul.toml`, optionally `#export`.
     pub setup: String,
-    /// Keys of `[databases]` the snapshot captures with the browser state.
+    /// A function that looks at the app as a test started from the snapshot
+    /// would find it, written as `setup` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<String>>,
+    pub check: Option<String>,
 }
 
 /// One test's recorded traffic.
@@ -622,66 +623,31 @@ fn sha256_of(text: &str) -> String {
     format!("sha256:{hex}")
 }
 
-/// A database's inputs: `sha256:<hex>` of `spul.database-inputs.v1`,
-/// `migrations=<hash>` and `seed=<hash, or empty>`, joined by newlines.
-/// See `spec/world.md`.
-pub fn database_inputs(migrations_hash: &str, seed_hash: Option<&str>) -> String {
-    sha256_of(&format!(
-        "spul.database-inputs.v1\nmigrations={migrations_hash}\nseed={}",
-        seed_hash.unwrap_or_default()
-    ))
-}
-
-/// The inputs of a Redis database, which starts empty: `sha256:<hex>` of
-/// `spul.database-inputs.v1` and `engine=redis`, joined by a newline. See
-/// `spec/world.md`.
-pub fn redis_inputs() -> String {
-    sha256_of("spul.database-inputs.v1\nengine=redis")
-}
-
-/// The inputs of a database of `engine`. Those of Postgres and Redis are
-/// [`database_inputs`] and [`redis_inputs`]. Any other's: `sha256:<hex>` of
-/// `spul.database-inputs.v1`, `engine=<name>`, `migrations=<hash, or empty>`
-/// and `seed=<hash, or empty>`, joined by newlines. See `spec/world.md`.
-pub fn engine_inputs(
-    engine: DatabaseEngine,
-    migrations_hash: Option<&str>,
-    seed_hash: Option<&str>,
+/// The inputs of a snapshot that holds a slice's databases, or has a check
+/// function: [`snapshot_inputs`] folded with what else decides what it holds
+/// and whether it may be used. `sha256:<hex>` of `spul.snapshot-start.v1`,
+/// `inputs=<inputs>`, `slice=<the slice's dependency hash, or empty>`,
+/// `client=<browser|none>` and `check=<the check module's dependency hash,
+/// or empty>`, joined by newlines. With neither a slice nor a check,
+/// `inputs` as it is. See `spec/world.md`.
+pub fn snapshot_start_inputs(
+    inputs: &str,
+    slice_hash: Option<&str>,
+    client: SessionClient,
+    check_hash: Option<&str>,
 ) -> String {
-    let built = migrations_hash.unwrap_or_default();
-    match engine {
-        DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
-        DatabaseEngine::Redis => return redis_inputs(),
-        DatabaseEngine::Mongodb
-        | DatabaseEngine::Mysql
-        | DatabaseEngine::Mariadb
-        | DatabaseEngine::Sqlite => {}
+    if slice_hash.is_none() && check_hash.is_none() {
+        return inputs.to_string();
     }
+    let client = match client {
+        SessionClient::Browser => "browser",
+        SessionClient::None => "none",
+    };
     sha256_of(&format!(
-        "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
-        engine.name(),
-        built,
-        seed_hash.unwrap_or_default()
+        "spul.snapshot-start.v1\ninputs={inputs}\nslice={}\nclient={client}\ncheck={}",
+        slice_hash.unwrap_or_default(),
+        check_hash.unwrap_or_default()
     ))
-}
-
-/// A snapshot's inputs with the databases it captures folded in:
-/// `sha256:<hex>` of `spul.snapshot-databases.v1`, `inputs=<inputs>`, then
-/// `<name>=<database inputs>` for each database by name, joined by
-/// newlines. Names must be distinct. See `spec/world.md`.
-pub fn fold_databases(inputs: &str, databases: &[(&str, &str)]) -> String {
-    let mut databases = databases.to_vec();
-    databases.sort();
-    let mut lines = vec![
-        "spul.snapshot-databases.v1".to_string(),
-        format!("inputs={inputs}"),
-    ];
-    lines.extend(
-        databases
-            .iter()
-            .map(|(name, hash)| format!("{name}={hash}")),
-    );
-    sha256_of(&lines.join("\n"))
 }
 
 #[cfg(test)]

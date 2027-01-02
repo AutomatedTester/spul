@@ -37,7 +37,7 @@ impl Dispatch for Mock {
     async fn call(&self, method: Method, _params: Value) -> Result<Value, Error> {
         Ok(match method {
             Method::SessionNew => json!({"session": SESSION, "run": RUN}),
-            Method::SessionEnd => json!({}),
+            Method::SessionEnd | Method::SnapshotReport => json!({}),
             Method::AppOpen => json!({"version": 1}),
             Method::ActPerform => json!({
                 "outcome": "pass",
