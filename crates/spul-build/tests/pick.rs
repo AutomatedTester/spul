@@ -353,11 +353,11 @@ fn a_test_made_in_another_runs_again_beside_one_that_is_not() {
         &[("test/cart.test.mjs", &tests("throw new Error('a')"))],
     );
     run(t.path(), &TestRunParams::default());
-    let of = |a| items([("shop::a", a), ("shop::b", Fail), ("shop::b > c", Fail)]);
+    let of = |a| items([("shop::a", a), ("shop::b > c", Fail)]);
     assert_eq!(run(t.path(), &failed()), of(Fail));
     write(t.path(), &[("test/cart.test.mjs", &tests(""))]);
     assert_eq!(run(t.path(), &failed()), of(Pass));
-    assert_eq!(run(t.path(), &failed()).len(), 2, "c still fails");
+    assert_eq!(run(t.path(), &failed()), items([("shop::b > c", Fail)]));
 }
 
 /// Two packages with the same test, of which `a` runs `check.mjs` first.
@@ -446,12 +446,16 @@ fn a_package_without_tests_has_no_say_in_whose_a_file_is() {
         &[
             (
                 "package.json",
-                r#"{"name":"shop","workspaces":["api"],"scripts":{"test":"node --test"}}"#,
+                r#"{"name":"root","private":true,"workspaces":["web","web/api"]}"#,
             ),
-            ("api/package.json", r#"{"name":"api"}"#),
-            ("api/z.test.mjs", PAY),
+            (
+                "web/package.json",
+                r#"{"name":"web","scripts":{"test":"node --test"}}"#,
+            ),
+            ("web/api/package.json", r#"{"name":"api"}"#),
+            ("web/api/z.test.mjs", PAY),
         ],
     );
-    let got = run(t.path(), &in_files(&["api/z.test.mjs"]));
-    assert_eq!(got, items([("shop::adds a tip", Pass)]));
+    let got = run(t.path(), &in_files(&["web/api/z.test.mjs"]));
+    assert_eq!(got, items([("web::adds a tip", Pass)]));
 }
