@@ -82,6 +82,11 @@ test("a snapshot that is missing again after it was built is a tool error, not a
   assert.equal(fake.calls.at(-1), "s2 session.end");
 });
 
+test("a snapshot that an edit made another is built too", async () => {
+  const fake = new Fake(BUILD, { ...BUILD, id: hash("c") }, {});
+  assert.equal((await startReady(fake.start, { root: ROOT })).id, "s3");
+});
+
 test("the functions get what the suite gives them, and it ends their sessions", async () => {
   const fake = new Fake({ ...BUILD, setup: `${FILE}#signedIn` }, {});
   const ended: string[] = [];

@@ -174,7 +174,14 @@ export function checkoutSuite(): () => Promise<Checkout> {
       opened = session;
       return session;
     };
-    const session = await startReady(start, { root: repo, given: (session) => [new Checkout(session), base] });
+    const session = await startReady(start, {
+      root: repo,
+      given: (session) => [new Checkout(session), base],
+      end: (ended) => {
+        opened = undefined;
+        return ended.end();
+      },
+    });
     await session.open(base);
     return new Checkout(session);
   };
