@@ -55,8 +55,12 @@ async function openRun(id: string, seq?: number): Promise<void> {
     // Only a run the view could show is worth reopening.
     if (state.current?.run.id === id) remember(id);
     else forget(id);
-    const found = await divergence;
-    if (found && load === loads) show(compared(state, id, found));
+    // Not waited for: a link or a click meanwhile goes first. It joins this
+    // opening of the run, if that is still on screen.
+    const opened = state.current;
+    void divergence.then((found) => {
+      if (found && state.current === opened) show(compared(state, id, found));
+    });
   } catch (e) {
     if (load !== loads) return;
     forget(id);
@@ -107,12 +111,12 @@ async function start(): Promise<void> {
   }
   // With no deep link, reopen the run chosen last.
   const { run, event } = startingRun(link, remembered(), state.runs);
-  if (run) await openRun(run, event);
   addEventListener("hashchange", () => {
     if (location.hash === formatHash(state)) return;
     const wanted = parseHash(location.hash);
     if (wanted.run) void openRun(wanted.run, wanted.event);
   });
+  if (run) await openRun(run, event);
 }
 
 void start();
