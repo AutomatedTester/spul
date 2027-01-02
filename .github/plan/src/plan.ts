@@ -8,7 +8,7 @@
  * A file that neither the rules nor the graph knows means everything runs. So
  * does anything that goes wrong on the way.
  */
-import { keeps, linux, SMALL_WINDOWS, windows, type LinuxPart, type Part } from "./parts.ts";
+import { keeps, linux, PROBES, SMALL_WINDOWS, windows, type LinuxPart, type Part } from "./parts.ts";
 import type { Need } from "./windows.ts";
 
 /** What a file can affect: every job, or those that test these targets. */
@@ -120,9 +120,9 @@ function onWindows(picked: Part[], { reach, windows: need }: Effect): Part[] {
   // command line writes.
   if (reach.includes("cargo:spul-skills")) return picked.filter(({ filter }) => keeps(filter, CHECKS) || keeps(filter, "cargo:spul-skills"));
   // A crate's own test file needs its crate's part. The tests of any other
-  // package are in the rest, whatever else loads it.
+  // package are in the rest or the probes' part, whatever else loads it.
   const rust = reach.every((target) => target.startsWith("cargo:") || target === CHECKS);
-  return picked.filter(({ filter }) => keeps(filter, CHECKS) !== rust);
+  return picked.filter(({ filter }) => (keeps(filter, CHECKS) || filter === PROBES) !== rust);
 }
 
 /** The jobs that a change with these effects, one for each file, can affect. */

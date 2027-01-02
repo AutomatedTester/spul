@@ -244,6 +244,8 @@ struct State {
     /// Fixtures added while gating, for the task to hand its gate before
     /// it decides the next request.
     added: Vec<(String, Fixture)>,
+    /// Whether the app has no network: see [`Interceptor::set_offline`].
+    offline: bool,
     /// Record mode: one slot per request sent, filled when it completes.
     slots: Vec<Option<TapeEntry>>,
     /// In front of services, each slot's place on their recording.
@@ -822,6 +824,13 @@ impl Interceptor {
     /// they answer nothing.
     pub fn add_fixtures(&self, fixtures: impl IntoIterator<Item = (String, Fixture)>) {
         lock(&self.state).added.extend(fixtures);
+    }
+
+    /// Fails each request the browser sends from now on, whatever would have
+    /// answered it, or answers them again. A browser that is offline still
+    /// takes an answer from the gate.
+    pub fn set_offline(&self, offline: bool) {
+        lock(&self.state).offline = offline;
     }
 
     /// Holds, or resumes releasing, the responses the gate gives: see
@@ -1509,7 +1518,7 @@ fn bytes_text(v: &Value) -> Option<String> {
 }
 
 /// Whether a request with this method can carry a body worth taping.
-fn has_request_body(method: &str) -> bool {
+pub fn has_request_body(method: &str) -> bool {
     !["GET", "HEAD", "OPTIONS"]
         .iter()
         .any(|m| m.eq_ignore_ascii_case(method))
@@ -2226,10 +2235,15 @@ impl Task {
         let url = request["url"].as_str().unwrap_or_default().to_owned();
         let redirect_count = params["redirectCount"].as_u64().unwrap_or(0);
         let periodic = self.gate.is_poll(&method, &url);
-        let (app, added, tracer) = {
+        let (app, added, tracer, offline) = {
             let mut state = lock(&self.state);
             let added = std::mem::take(&mut state.added);
-            (state.app_origin.clone(), added, state.tracer.clone())
+            (
+                state.app_origin.clone(),
+                added,
+                state.tracer.clone(),
+                state.offline,
+            )
         };
         // Asked with the state unlocked: it may wait on another lock.
         let traceparent = tracer.and_then(|t| (t.0)(&id));
@@ -2244,7 +2258,7 @@ impl Task {
         let services = self
             .services
             .clone()
-            .filter(|_| !is_browser_favicon(params));
+            .filter(|_| !offline && !is_browser_favicon(params));
         let from_file = self.gate.serves_file(&method, &url, navigation);
         let faults = services
             .as_ref()
@@ -2260,6 +2274,11 @@ impl Task {
         let by_fault = services
             .as_ref()
             .and_then(|s| by_fault((&id, &method), s, &faults, service.is_some(), navigation));
+        let by_fault = if offline {
+            Some(ByFault::Now("network.failRequest", json!({"request": id})))
+        } else {
+            by_fault
+        };
         let service = match (&by_fault, services) {
             (None, _) => service,
             // The gate keeps the answer, and shows what waits for it.

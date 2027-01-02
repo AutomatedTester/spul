@@ -266,6 +266,24 @@ test("a failed action throws SpulFailure", async () => {
   await assert.rejects(session.app.button("Pay").tap(), SpulFailure);
 });
 
+test("requests() lists what the app sent, with the rest behind a long list's handles", async () => {
+  const { daemon, session } = await started();
+  const sent = (seq: number) => ({ seq, method: "POST", url: "https://mail.test/send", phase: "response", json: { to: `ada${seq}@example.com` } });
+  daemon.answers.push(
+    { requests: [sent(1)], bytes: 90, handles: ["h:s.1.2.0"] },
+    { value: [sent(4)], bytes: 90, handles: [] },
+    { requests: [], bytes: 40, handles: [] },
+  );
+  const all = await session.requests({ url: "https://mail.test/*", method: "POST" });
+  assert.deepEqual(all, [sent(1), sent(4)]);
+  assert.deepEqual(await session.requests(), []);
+  assert.deepEqual(daemon.calls, [
+    { method: "request.list", params: { run: "r1", url: "https://mail.test/*", method: "POST" } },
+    { method: "handle.read", params: { handle: "h:s.1.2.0" } },
+    { method: "request.list", params: { run: "r1" } },
+  ]);
+});
+
 test("tree() and timeline() are one call each, timeline on the session's run", async () => {
   const { daemon, session } = await started();
   daemon.answers.push({ version: 1, root: {}, bytes: 2, handles: [] }, { events: [], bytes: 0 });
