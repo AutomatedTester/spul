@@ -230,7 +230,8 @@ answered from, and records, a tape of its own: the tape of the test
 `<package>::snapshot <name>`, such as `e2e/tapes/snapshot-chose-run.json`
 for the snapshot `chose-run` of a test in `@spul/e2e`. The test's own tape
 then holds only the test's requests, and replay can build the snapshot from
-an empty store. A snapshot saved while recording is kept apart from those
+an empty store. The session that runs a snapshot's check has one too, of the
+test `<package>::snapshot <name> check`. A snapshot saved while recording is kept apart from those
 saved in replay, and lasts only as long as the daemon that recorded it: its
 setup saw the live network, and often the app at another origin, so neither
 mode restores the other's. The slice it is recorded from is the one the
@@ -585,7 +586,11 @@ at that origin, on a page Spul answers itself so no app code runs.
 Session storage belongs to a tab, so writing it in the test's tab makes it
 the app's. A cookie keeps the time it had left when the snapshot was saved
 (`expires_in`, in whole seconds), so a snapshot restored a year later still
-has its cookies, each for the time it had left. `snapshot.restore` answers
+has its cookies, each for the time it had left. The browser counts that time on
+the machine's own clock, so how fast the setup function ran shows in it. For
+the same setup to save the same state, it is rounded: to the nearest ten
+seconds from one minute up, and to the nearest minute from ten minutes up.
+`snapshot.restore` answers
 `not_found` (next: `snapshot.save`) for an id nothing has saved.
 
 ### Snapshots of a slice
@@ -691,6 +696,10 @@ waits, without taking the place of a session that could run.
   Spul's. One that comes later builds the snapshot again.
 - When that session ends with neither, the next one that waits takes over its
   work.
+
+What `snapshot.report` says counts once its session has ended. A `session.new`
+that has waited for five minutes fails with a tool error that names the session
+it waited for.
 
 A run that starts from a snapshot records it on the action stream when the
 restore finishes, before the app opens: `SnapshotRestoredBody` in

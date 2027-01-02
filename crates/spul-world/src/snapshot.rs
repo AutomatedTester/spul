@@ -317,8 +317,21 @@ fn cookie_from_bidi(c: &Value, now: u64) -> ToolResult<SnapshotCookie> {
         secure: c["secure"].as_bool().unwrap_or(false),
         same_site,
         encoding,
-        expires_in: c["expiry"].as_u64().map(|at| at.saturating_sub(now)),
+        expires_in: c["expiry"]
+            .as_u64()
+            .map(|at| rounded(at.saturating_sub(now))),
     })
+}
+
+/// A time a cookie has left, in seconds, without how long the setup took on
+/// the machine's clock, so that the same setup saves the same state.
+fn rounded(secs: u64) -> u64 {
+    let to = match secs {
+        0..60 => 1,
+        60..600 => 10,
+        _ => 60,
+    };
+    (secs + to / 2) / to * to
 }
 
 /// `now` is the time of the restore, in seconds since the epoch.
@@ -505,6 +518,26 @@ mod tests {
         assert_eq!(back["value"], bidi["value"]);
         assert_eq!(back["sameSite"], "lax");
         assert_eq!(back["expiry"], 1059);
+    }
+
+    #[test]
+    fn the_time_a_cookie_has_left_does_not_say_how_fast_the_setup_ran() {
+        let left = |secs: u64| {
+            let bidi = json!({
+                "name": "n", "value": {"type": "string", "value": "v"}, "domain": "x.test",
+                "path": "/", "sameSite": "none", "expiry": 1000 + secs,
+            });
+            cookie_from_bidi(&bidi, 1000).unwrap().expires_in.unwrap()
+        };
+        for secs in [3601, 3600, 3599, 3585] {
+            assert_eq!(left(secs), 3600, "{secs}");
+        }
+        for secs in [301, 300, 296] {
+            assert_eq!(left(secs), 300, "{secs}");
+        }
+        for secs in [59, 1, 0] {
+            assert_eq!(left(secs), secs);
+        }
     }
 
     #[test]
