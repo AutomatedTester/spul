@@ -23,14 +23,18 @@ use tokio::{
 const PAGE: &str = "<!doctype html><title>Shop</title>\
     <h1>Online</h1><h2>None</h2><button onclick=ask()>Ask</button><a href=/next>Next</a>\
     <button onclick='document.body.append(Object.assign(document.createElement(`iframe`), { src: `/frame` }))'>Frame</button>\
-    <button onclick='worker.postMessage(1)'>Work</button>\
+    <button onclick='worker.postMessage(1)'>Work</button><button onclick='hire()'>Hire</button>\
     <script>\
     const say = (tag, what) => { document.querySelector(tag).textContent = what; };\
     for (const [event, says] of [['offline', 'Offline'], ['online', 'Online again']])\
       addEventListener(event, () => setTimeout(() => say('h1', navigator.onLine + ' ' + says), 300));\
-    const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = () =>\
-      fetch('${location.origin}/stock').then((r) => r.text()).then(postMessage, () => postMessage('Lost'))`])));\
-    worker.onmessage = (e) => say('h2', e.data);\
+    let worker;\
+    const hire = () => {\
+      worker = new Worker(URL.createObjectURL(new Blob([`onmessage = () =>\
+        fetch('${location.origin}/stock').then((r) => r.text()).then(postMessage, () => postMessage('Lost'))`])));\
+      worker.onmessage = (e) => say('h2', e.data);\
+    };\
+    hire();\
     if (location.search) addEventListener('online', () => location.reload());\
     const ask = () => fetch('/stock').then((r) => r.text()).then((t) => say('h2', t), () => say('h2', 'Failed'));\
     </script>";
@@ -157,13 +161,34 @@ async fn an_app_loses_its_network_and_gets_it_back() {
     app.goes("offline").await;
     app.tap("button", "Work").await.unwrap();
     app.shows(["false Offline", "Lost"]).await;
+    app.goes("online").await;
+    app.tap("button", "Work").await.unwrap();
+    app.shows(["true Online again", "Three"]).await;
 
     let query = json!({"run": app.run});
     let got = app.call(Method::TimelineQuery, query).await.unwrap();
     let events = got["events"].as_array().unwrap();
     let went = events.iter().filter(|e| e["body"]["event"] == "lifecycle");
     let kinds: Vec<_> = went.map(|e| e["body"]["kind"].clone()).collect();
-    assert_eq!(kinds, ["offline", "offline", "online", "offline"]);
+    assert_eq!(kinds, ["offline", "offline", "online", "offline", "online"]);
+}
+
+/// Which comes back online with the app, as those do that ran before.
+#[tokio::test]
+async fn a_worker_may_start_while_the_app_is_offline() {
+    let Some(app) = App::start("").await else {
+        return;
+    };
+    app.open(&serve().await).await.unwrap();
+    for _ in 0..2 {
+        app.goes("offline").await;
+        app.tap("button", "Work").await.unwrap();
+        app.shows(["false Offline", "Lost"]).await;
+        app.tap("button", "Hire").await.unwrap();
+        app.goes("online").await;
+        app.tap("button", "Work").await.unwrap();
+        app.shows(["true Online again", "Three"]).await;
+    }
 }
 
 /// Though that needs no network.
@@ -180,6 +205,13 @@ async fn no_fixture_answers_an_app_that_is_offline() {
         return;
     };
     comes_and_goes(&app, "https://shop.test/").await;
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        // There such a request never ends: see docs/limits.md.
+        return;
+    }
+    app.goes("offline").await;
+    app.tap("button", "Work").await.unwrap();
+    app.shows(["false Offline", "Lost"]).await;
 }
 
 #[tokio::test]
