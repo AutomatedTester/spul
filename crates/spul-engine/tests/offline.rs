@@ -36,19 +36,17 @@ const PAGE: &str = "<!doctype html><title>Shop</title>\
     const ask = () => fetch('/stock').then((r) => r.text()).then((t) => say('h2', t), () => say('h2', 'Failed'));\
     </script>";
 
-/// Has a service worker that answers for it, with or without a network. Its
-/// own request ends once the worker does, so that it has settled by then.
-const WORKING: &str = "<!doctype html><title>Shop</title><h1>Loading</h1><h2>None</h2>\
+/// Has a service worker that answers for it from the next load on, with or
+/// without a network. Its own request ends once the worker is active, so that
+/// it has settled by then.
+const WORKING: &str = "<!doctype html><title>Shop</title><h1>Sent</h1><h2>None</h2>\
     <script>\
-    const say = (text) => { document.querySelector('h1').textContent = text; };\
     fetch('/active');\
     navigator.serviceWorker.register('/worker.js');\
-    if (navigator.serviceWorker.controller) say('Ready');\
-    navigator.serviceWorker.addEventListener('controllerchange', () => say('Ready'));\
     </script>";
 const WORKER: &str = "\
     addEventListener('install', () => skipWaiting());\
-    addEventListener('activate', (e) => e.waitUntil(clients.claim().then(() => fetch('/claimed'))));\
+    addEventListener('activate', (e) => e.waitUntil(fetch('/activated')));\
     addEventListener('fetch', (e) => e.respondWith(new Response('<h1>Kept</h1><h2>None</h2>',\
       { headers: { 'content-type': 'text/html' } })));";
 
@@ -56,18 +54,18 @@ const WORKER: &str = "\
 async fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let claimed = Arc::new(Notify::new());
+    let activated = Arc::new(Notify::new());
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
-            let claimed = claimed.clone();
+            let activated = activated.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
                 let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
-                if asked.starts_with("GET /claimed") {
-                    claimed.notify_one();
+                if asked.starts_with("GET /activated") {
+                    activated.notify_one();
                 } else if asked.starts_with("GET /active") {
-                    claimed.notified().await;
+                    activated.notified().await;
                 }
                 let (kind, body) = match asked.split(' ').nth(1) {
                     Some("/stock") => ("text/html", "Three"),
@@ -268,21 +266,25 @@ async fn an_app_that_is_offline_does_not_load_again() {
 /// Firefox would load it past its worker, and then Spul cannot tell.
 #[tokio::test]
 async fn an_app_with_a_service_worker_may_load_again_offline() {
-    let Some(app) = App::start("").await else {
-        return;
-    };
-    app.open(&format!("{}/working", serve().await))
-        .await
-        .unwrap();
-    app.shows(["Ready", "None"]).await;
-    app.goes("offline").await;
-    let again = app.call(Method::AppLifecycle, json!({"event": "reload"}));
-    let again = again.await;
-    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
-        let refused = again.unwrap_err();
-        assert_eq!(refused.data.kind, ErrorKind::NotImplemented, "{refused:?}");
-    } else {
-        again.unwrap();
-        app.shows(["Kept", "None"]).await;
+    for loads_again_first in [false, true] {
+        let Some(app) = App::start("").await else {
+            return;
+        };
+        let url = format!("{}/working", serve().await);
+        app.open(&url).await.unwrap();
+        app.shows(["Sent", "None"]).await;
+        if loads_again_first {
+            app.goes("reload").await;
+        }
+        app.goes("offline").await;
+        let again = app.call(Method::AppLifecycle, json!({"event": "reload"}));
+        let again = again.await;
+        if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+            let refused = again.unwrap_err();
+            assert_eq!(refused.data.kind, ErrorKind::NotImplemented, "{refused:?}");
+        } else {
+            again.unwrap();
+            app.shows(["Kept", "None"]).await;
+        }
     }
 }
