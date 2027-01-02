@@ -74,6 +74,7 @@ async fn trusts(
         services: BTreeMap::from([(SHOP.into(), service(1)), ("pricing".into(), service(2))]),
         code: None,
         now_ms: None,
+        real_time: Default::default(),
         outside: Some(Arc::new(Outside::with(authority.clone(), internet))),
     };
     let sink = Arc::new(move |step: Step| sink.lock().unwrap().push(step));
