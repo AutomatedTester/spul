@@ -67,6 +67,7 @@ use crate::{
         self, leads_to, next_method, redirects, Catcher, Caught, Delivered, Hop, Missed, Reply,
         Told,
     },
+    cookies,
     faults::Applied,
     gate::{Decision, Gate, Mode},
     paused::{Paused, PAUSED},
@@ -1754,8 +1755,13 @@ fn posts_file(request: &Value) -> bool {
 }
 
 /// What tells the browser a service's answer: the command and its
-/// arguments.
-fn from_service(request: &str, answer: Result<Answer, SendError>) -> (&'static str, Value) {
+/// arguments. `now_ms` is where the service's clock stands, when that is
+/// virtual.
+fn from_service(
+    request: &str,
+    answer: Result<Answer, SendError>,
+    now_ms: Option<f64>,
+) -> (&'static str, Value) {
     let Ok(answer) = answer else {
         return ("network.failRequest", json!({"request": request}));
     };
@@ -1765,6 +1771,10 @@ fn from_service(request: &str, answer: Result<Answer, SendError>) -> (&'static s
         .filter(|(name, _)| !UNTAPED_HEADERS.contains(&name.as_str()))
         .map(|(name, value)| {
             let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            let value = match now_ms {
+                Some(now_ms) if name == "set-cookie" => cookies::lasting(&value, now_ms),
+                _ => value,
+            };
             (name.to_string(), value)
         })
         .collect();
@@ -1814,7 +1824,7 @@ fn by_fault(
     if let Some(answer) = services.fault_answer(method, faults) {
         return Some(match answer {
             Ok(answer) => {
-                let (command, args) = from_service(id, Ok(answer));
+                let (command, args) = from_service(id, Ok(answer), services.now_ms());
                 ByFault::Now(command, args)
             }
             Err(why) => ByFault::Cannot(why),
@@ -2755,7 +2765,8 @@ impl Task {
             }
             state.handled[index].verdict = Verdict::ToolError(e.clone());
         }
-        let (command, args) = from_service(&key.0, answer);
+        let now_ms = self.services.as_ref().and_then(|s| s.now_ms());
+        let (command, args) = from_service(&key.0, answer, now_ms);
         if let Some(held) = self.queue.iter_mut().find(|h| h.key == key) {
             held.tell = Some((command, args));
             self.count();

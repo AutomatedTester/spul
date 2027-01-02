@@ -823,6 +823,12 @@ impl ServiceGate {
         self.shared.lock().faults.begin();
     }
 
+    /// Where the virtual clock stands, in milliseconds since 1970. `None` when
+    /// time is real.
+    pub(crate) fn now_ms(&self) -> Option<f64> {
+        self.shared.lock().now_ms
+    }
+
     /// Says where the virtual clock now stands, before anything happens
     /// there: an answer that comes from then on is late from then on.
     pub fn set_now(&self, now_ms: f64) {
