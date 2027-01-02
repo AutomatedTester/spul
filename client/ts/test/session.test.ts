@@ -129,6 +129,18 @@ test("an upload names each file", async () => {
   ]);
 });
 
+test("a drag names both elements", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass, { ...actPass, outcome: "fail" });
+  const card = session.app.role("listitem", "Write");
+  const done = session.app.list("Done");
+  await card.dragTo(done);
+  assert.deepEqual(daemon.calls.map((c) => c.params), [
+    { session: session.id, intent: "drag", locator: card.locator, to: done.locator },
+  ]);
+  await assert.rejects(card.dragTo(done), /drag on listitem "Write" to list "Done": fail/);
+});
+
 test("a role without a name and a test handle are valid locators", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);

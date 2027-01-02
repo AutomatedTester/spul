@@ -161,7 +161,7 @@ pub async fn permit(
 
 /// The scheme, host and port of a network address, without the name and
 /// password that it may have.
-fn origin(url: &str) -> Option<String> {
+pub(crate) fn origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     if !["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) {
         return None;

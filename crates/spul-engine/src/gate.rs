@@ -772,6 +772,12 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
     }
+    fn button_down(&self) -> bool {
+        self.browser.button_down()
+    }
+    fn drags_out_to(&self, to: (f64, f64)) -> bool {
+        self.browser.drags_out_to(to)
+    }
     async fn language(&self) -> ToolResult<Option<String>> {
         self.browser.language().await
     }

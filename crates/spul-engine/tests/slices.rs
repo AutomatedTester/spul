@@ -1097,6 +1097,89 @@ async fn a_timer_finds_the_database_at_the_time_it_is_due() {
     api.end().await;
 }
 
+/// The shop of the probe conformance suite on this driver, with a database of
+/// this engine.
+fn shop_on_mysql(engine: &str, driver: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../probe/conformance/fixtures/mysql")
+        .join(driver);
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let tables = "CREATE TABLE orders (id int PRIMARY KEY AUTO_INCREMENT, item text,\n  \
+                  card text, at datetime(3) DEFAULT CURRENT_TIMESTAMP(3));\n";
+    std::fs::write(dir.path().join("db/001_orders.sql"), tables).unwrap();
+    let toml = format!(
+        r#"
+[services.shop]
+start = ["node", '{}']
+runtime = "node"
+port = {}
+database = "shop"
+
+[databases.shop]
+engine = "{engine}"
+migrations = "db"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#,
+        shop.display(),
+        free_port(),
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_service_has_a_mysql_or_mariadb_of_its_own_on_the_sessions_clock() {
+    let both = [
+        ("mysql", "mysql2.mjs", "SPUL_REQUIRE_MYSQL"),
+        ("mariadb", "mariadb.mjs", "SPUL_REQUIRE_MARIADB"),
+    ];
+    for (engine, driver, required) in both {
+        let dir = shop_on_mysql(engine, driver);
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => {
+                let cannot = ["found for the slice", "as root"];
+                let cannot = cannot.iter().any(|why| e.message.contains(why));
+                let required = std::env::var(required).as_deref() == Ok("1");
+                assert!(cannot && !required, "{}", e.message);
+                eprintln!("skipped: {}", e.message);
+                continue;
+            }
+        };
+        let began = api.call(Method::ClockNow, json!({})).await.unwrap();
+        let began = began["wall_ms"].as_f64().unwrap() as u64;
+        api.post("/later", json!({"ms": 5000})).await;
+        // Past the timer: the clock stops there on its way.
+        let further = json!({"ms": 60_000});
+        api.call(Method::ClockAdvance, further).await.unwrap();
+        let ats = api.post("/ats", json!({})).await;
+        assert_eq!(ats[0]["item"], "later", "{ats:#}");
+        let at = ats[0]["at"].as_str().unwrap();
+        let second = (began / 1000 + 5) % 86_400;
+        let (h, m, s) = (second / 3600, second / 60 % 60, second % 60);
+        let ms = began % 1000;
+        assert!(
+            at.ends_with(&format!(" {h:02}:{m:02}:{s:02}.{ms:03}000")),
+            "{at}, from {began}"
+        );
+        let queries = api.events(Stream::Service).into_iter();
+        let queries: Vec<_> = queries.filter(|e| e.body["kind"] == "query").collect();
+        assert_eq!(queries.len(), 2, "{queries:#?}");
+        assert_eq!(queries[0].body["database"], "shop");
+        assert_eq!(
+            queries[0].body["statement"],
+            "INSERT INTO orders (item) VALUES ('later')"
+        );
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// The shop queues a job in a file for each `/order/<id>`, and its worker
 /// looks for one over and over on real time, as a queue's library does. The
 /// job asks pricing something. `BEATS` gives the shop's processes timers of
