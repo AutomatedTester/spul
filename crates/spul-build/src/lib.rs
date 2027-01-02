@@ -41,6 +41,7 @@ pub mod services;
 mod system;
 pub mod timing;
 mod vite;
+pub mod workers;
 pub mod world;
 
 use std::path::PathBuf;

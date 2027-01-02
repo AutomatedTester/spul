@@ -87,6 +87,9 @@ each with cookies, storage and a network of its own. So each more takes little
 memory. In Firefox each has a browser to itself, and so has a test that records a
 tape.
 
+The tests of components run side by side too: as many test files at once as the
+machine has pairs of cores.
+
 How many files run at once is up to your test runner. To have them run one by one,
 add `--test-concurrency=1` to `node --test` in your `test` script.
 

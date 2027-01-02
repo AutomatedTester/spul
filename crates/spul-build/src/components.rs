@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use spul_protocol::{
@@ -46,7 +47,7 @@ use crate::driver::Config;
 use crate::npm::{Npm, Reports};
 use crate::world::{closure, normalize};
 use crate::{
-    angular, files, junit, one_by_one, vite, BuildAdapter, Commands, Target, TargetKind, Timed,
+    angular, files, junit, vite, workers, BuildAdapter, Commands, Target, TargetKind, Timed,
 };
 
 /// The id prefix of a component's node.
@@ -146,6 +147,8 @@ pub struct Components {
     commands: Commands,
     /// Where the package managers are, when not on the `PATH`.
     managers: Option<PathBuf>,
+    /// How many test files run at once.
+    workers: usize,
 }
 
 impl Components {
@@ -154,7 +157,14 @@ impl Components {
             root: root.into(),
             commands: Commands::default(),
             managers: None,
+            workers: workers::by_default(),
         }
+    }
+
+    /// Runs `workers` test files at once, and no fewer than one.
+    pub fn with_workers(mut self, workers: usize) -> Components {
+        self.workers = workers.max(1);
+        self
     }
 
     /// Takes npm, pnpm and Yarn from `dir` instead of the `PATH`.
@@ -664,12 +674,14 @@ impl Components {
         }
     }
 
-    /// Runs component `name`'s test files, if it has any.
+    /// Runs component `name`'s test files, if it has any: `at_once` of them at
+    /// a time, or as many as Node.js likes.
     fn run_tests(
         &self,
         target: &str,
         c: &Component,
         dep_hash: Option<&str>,
+        at_once: Option<usize>,
     ) -> ToolResult<Vec<RunItem>> {
         let tests = c.tests.clone().unwrap_or_default();
         if tests.is_empty() {
@@ -684,6 +696,7 @@ impl Components {
         cmd.arg("--test")
             .arg(format!("--test-reporter={}", reports.reporter_url()))
             .arg("--test-reporter-destination=stdout")
+            .args(at_once.map(|n| format!("--test-concurrency={n}")))
             .args(&tests)
             .current_dir(&self.root)
             .stdin(Stdio::null())
@@ -715,29 +728,62 @@ impl Components {
         Ok(found)
     }
 
-    fn test_at(&self, targets: &[String], dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
-        let mut items = Vec::new();
-        for t in targets {
-            let (name, c) = self.component(t)?;
-            if !c.tests.as_ref().is_some_and(|t| !t.is_empty()) {
-                continue;
-            }
-            // The tests mount the built page: build it first.
-            if let Err(e) = self.install(&c) {
-                items.push(item(t, ItemOutcome::ToolError, Some(e.to_string())));
-                continue;
-            }
-            if let Err(why) = self.write_page(&name, &c, dep_hash)? {
-                items.push(item(
-                    t,
-                    ItemOutcome::Fail,
-                    Some(format!("the harness page did not build: {why}")),
-                ));
-                continue;
-            }
-            items.extend(self.run_tests(t, &c, dep_hash)?);
+    /// Has the page of `target` built for its tests to mount, and gives the
+    /// component: `None` if it has no tests, and what to report if there is
+    /// nothing to mount.
+    fn prepared(
+        &self,
+        target: &str,
+        dep_hash: Option<&str>,
+    ) -> ToolResult<Option<Result<Component, RunItem>>> {
+        let (name, c) = self.component(target)?;
+        if !c.tests.as_ref().is_some_and(|t| !t.is_empty()) {
+            return Ok(None);
         }
-        Ok(items)
+        let failed = |outcome, why| Ok(Some(Err(item(target, outcome, Some(why)))));
+        if let Err(e) = self.install(&c) {
+            return failed(ItemOutcome::ToolError, e.to_string());
+        }
+        if let Err(why) = self.write_page(&name, &c, dep_hash)? {
+            let why = format!("the harness page did not build: {why}");
+            return failed(ItemOutcome::Fail, why);
+        }
+        Ok(Some(Ok(c)))
+    }
+
+    /// Builds the pages one after the other, as they can share what they are
+    /// built from, and then runs the tests side by side. Each node's time is
+    /// that of its own page and tests.
+    fn test_all(&self, nodes: &[(&[String], Option<&str>)]) -> Vec<Timed> {
+        let (mut pages, mut mounted) = (Vec::new(), 0);
+        for (targets, hash) in nodes {
+            let start = Instant::now();
+            let prepared = targets
+                .iter()
+                .filter_map(|t| Some(self.prepared(t, *hash).transpose()?.map(|c| (t, c))))
+                .collect::<ToolResult<Vec<_>>>();
+            let any = |all: &Vec<(_, Result<_, _>)>| all.iter().any(|(_, c)| c.is_ok());
+            mounted += usize::from(prepared.as_ref().is_ok_and(any));
+            pages.push((prepared, start.elapsed()));
+        }
+        let running = mounted.min(self.workers);
+        // Those of one component alone go by what Node.js makes of the machine.
+        let at_once = (running > 1).then(|| self.workers / running);
+        workers::side_by_side(self.workers, pages.len(), |i| {
+            let (prepared, building) = &pages[i];
+            let start = Instant::now();
+            let ran = prepared.as_ref().map_err(Clone::clone).and_then(|all| {
+                let mut items = Vec::new();
+                for (target, c) in all {
+                    match c {
+                        Ok(c) => items.extend(self.run_tests(target, c, nodes[i].1, at_once)?),
+                        Err(why) => items.push(why.clone()),
+                    }
+                }
+                Ok(items)
+            });
+            (ran, Some(*building + start.elapsed()))
+        })
     }
 }
 
@@ -877,7 +923,8 @@ impl BuildAdapter for Components {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        self.test_at(targets, None)
+        let mut ran = self.test_all(&[(targets, None)]);
+        ran.remove(0).0
     }
 
     fn test_hashed_nodes(
@@ -892,9 +939,9 @@ impl BuildAdapter for Components {
     }
 
     fn test_timed_nodes(&self, nodes: &[&[String]], hashes: &[&str]) -> Vec<Timed> {
-        one_by_one(nodes, hashes, |targets, hash| {
-            self.test_at(targets, Some(hash))
-        })
+        let hashes = hashes.iter().map(|hash| Some(*hash));
+        let nodes: Vec<_> = nodes.iter().copied().zip(hashes).collect();
+        self.test_all(&nodes)
     }
 }
 
