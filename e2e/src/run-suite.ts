@@ -5,7 +5,7 @@
 //   node run-suite.ts [NAME=value]... <node --test options and files>...
 //
 // A suite that records its tapes (SPUL_RECORD_TAPES) runs its files one at a
-// time, since the services it starts have fixed ports.
+// time: a daemon that records forgets the snapshots that an earlier one saved.
 import { spawn } from "node:child_process";
 import { isMain } from "./main.ts";
 

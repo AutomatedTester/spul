@@ -48,7 +48,8 @@ Recording runs the pricing service from `pricing/.venv`, so build it first
 with `spul build py:checkout-pricing`.
 
 That sets `SPUL_RECORD_TAPES=1`, with which the suite's daemon records, and
-its files run one at a time, since the services have fixed ports. A daemon
+its files run one at a time, since a recording daemon forgets the snapshots an
+earlier one saved. A daemon
 started with `--record-tapes` sets it too, so
 `spul mcp --record-tapes` and its `test_run` re-record these tapes as well.
 For the `client: ...` and
@@ -108,7 +109,7 @@ both sets of tests the `checkout` slice.
 
 They need `pricing/.venv` and the Node.js probe
 (`spul build py:checkout-pricing npm:@spul/probe-node`) and Postgres, so
-not root, and ports 4001 and 4002 free. The `whole: ...` tests also need
+not root. The `whole: ...` tests also need
 `dist/web` and a browser.
 
 ## Scenarios for Spul's skills
@@ -177,7 +178,6 @@ ending 0005 that expired in November 2025.
 start = ["node", "src/server.ts"]
 dir = "examples/checkout/cart"
 runtime = "node"
-port = 4001
 database = "cart"
 ready = "/healthz"
 periodic = [{ name = "order-email-retry", every_ms = 600000 }]
@@ -213,7 +213,6 @@ dependencies and the test extra's, and its unit tests run with pytest. In
 start = [".venv/bin/python", "-m", "pricing"]
 dir = "examples/checkout/pricing"
 runtime = "python"
-port = 4002
 database = "pricing"
 ready = "/healthz"
 

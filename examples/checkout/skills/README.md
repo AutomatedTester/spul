@@ -61,7 +61,7 @@ A tool error while the skill is played fails the scenario, since the skill
 led there. One while seeding is a TODO, as in the suite: without a browser or
 Postgres, the scenario says nothing of the skill.
 
-Scenarios run one at a time, since the services' ports are fixed.
+Scenarios run one at a time, as each builds and tests a project of its own.
 
 ## With a live model
 

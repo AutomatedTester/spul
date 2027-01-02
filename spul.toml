@@ -607,7 +607,7 @@ slice = "shop-next-help-slow"
 
 # The [services], [slices] and [databases] tables declare the services
 # behind a client, in any language: how Spul starts each one, what it runs
-# on, its port, its database, its declared periodic work and whether it
+# on, its database, its declared periodic work and whether it
 # carries a probe, and named slices of them for a test to run against.
 # spec/services.md says what each field means and what Spul sets in each
 # service; spec/services.schema.json fixes their shape.
@@ -619,7 +619,6 @@ slice = "shop-next-help-slow"
 start = ["node", "src/server.ts"]
 dir = "examples/checkout/cart"
 runtime = "node"
-port = 4001
 database = "cart"
 ready = "/healthz"
 periodic = [{ name = "order-email-retry", every_ms = 600000 }]
@@ -628,7 +627,6 @@ periodic = [{ name = "order-email-retry", every_ms = 600000 }]
 start = [".venv/bin/python", "-m", "pricing"]
 dir = "examples/checkout/pricing"
 runtime = "python"
-port = 4002
 database = "pricing"
 ready = "/healthz"
 
@@ -657,7 +655,6 @@ env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NOD
 start = ["node", "dist/server.js"]
 dir = "probe/conformance/samples/express"
 runtime = "node"
-port = 4020
 database = "returns-express"
 ready = "/healthz"
 
@@ -676,7 +673,6 @@ services = ["returns-express"]
 start = ["node", "dist/main.js"]
 dir = "probe/conformance/samples/nest"
 runtime = "node"
-port = 4021
 database = "returns-nest"
 ready = "/healthz"
 
@@ -692,10 +688,9 @@ inputs = ["probe/conformance/samples/nest/src/migrations", "probe/conformance/sa
 services = ["returns-nest"]
 
 [services.returns-flask]
-start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:4022", "--call", "returns_api:create_app"]
+start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:${port}", "--call", "returns_api:create_app"]
 dir = "probe/conformance/samples/flask"
 runtime = "python"
-port = 4022
 database = "returns-flask"
 ready = "/healthz"
 
@@ -774,7 +769,6 @@ faults = [{ kind = "drop", match = { method = "POST", url = "https://api.postmar
 start = ["ruby", "bin/rails", "server"]
 dir = "examples/shop-rails"
 runtime = "ruby"
-port = 4014
 database = "shop-rails"
 ready = "/up"
 env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1", SHOP_SSL = "false", POSTMARK_API_TOKEN = "none", SOLID_QUEUE_SUPERVISOR_MODE = "async" }
@@ -799,7 +793,6 @@ inputs = ["examples/shop-rails/db", "examples/shop-rails/app/models", "examples/
 start = ["node", ".output/server/index.mjs"]
 dir = "examples/shop-nuxt"
 runtime = "node"
-port = 4011
 database = "shop-nuxt"
 ready = "/healthz"
 env = { NODE_ENV = "production", NUXT_MAIL_URL = "https://mail.example.com/send" }
@@ -813,7 +806,6 @@ services = ["shop-nuxt"]
 start = ["node", "proxy.ts"]
 dir = "examples/shop/slow-scripts"
 runtime = "other"
-port = 4031
 env = { SHOP = "shop-nuxt" }
 
 [slices.shop-nuxt-slow]
@@ -833,7 +825,6 @@ inputs = ["examples/shop-nuxt/drizzle.config.ts", "examples/shop-nuxt/server/dat
 start = ["node", "node_modules/next/dist/bin/next", "start"]
 dir = "examples/shop-next"
 runtime = "node"
-port = 4010
 database = "shop-next"
 workers = [["node", "--import", "tsx", "src/worker.ts"]]
 env = { NODE_ENV = "production", SITE_URL = "http://shop-next", MAIL_TO = "", RESEND_API_KEY = "re_test", MAIL_FROM = "Shop <orders@shop.example>" }
@@ -846,7 +837,6 @@ services = ["shop-next"]
 start = ["node", "proxy.ts"]
 dir = "examples/shop/slow-scripts"
 runtime = "other"
-port = 4030
 env = { SHOP = "shop-next" }
 
 [slices.shop-next-slow]
@@ -857,14 +847,12 @@ services = ["shop-next", "shop-next-slow"]
 start = ["node", "node_modules/next/dist/bin/next", "start"]
 dir = "examples/shop/stacks/next/pages-router"
 runtime = "node"
-port = 4018
 env = { NODE_ENV = "production" }
 
 [services.shop-next-help-slow]
 start = ["node", "proxy.ts"]
 dir = "examples/shop/slow-scripts"
 runtime = "other"
-port = 4038
 env = { SHOP = "shop-next-help" }
 
 [slices.shop-next-help-slow]
@@ -909,7 +897,6 @@ start = [".venv/bin/python", "../shop/stacks/django/serve.py"]
 workers = [[".venv/bin/python", "manage.py", "db_worker"]]
 dir = "examples/shop-django"
 runtime = "python"
-port = 4012
 database = "shop-django"
 ready = "/"
 
@@ -968,7 +955,6 @@ start = [".venv/bin/python", "-m", "fastapi", "run"]
 workers = [[".venv/bin/python", "-m", "procrastinate", "--app", "app.jobs.jobs", "worker"]]
 dir = "examples/shop-fastapi"
 runtime = "python"
-port = 4013
 database = "shop-fastapi"
 ready = "/healthz"
 env = { RESEND_API_KEY = "for-tests-alone" }

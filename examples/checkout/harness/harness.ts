@@ -158,8 +158,7 @@ export function checkoutSuite(): () => Promise<Checkout> {
     caller = new Watching(client);
   });
 
-  // Each recorded test gets fresh services, stopped when it ends. Those
-  // Spul starts have fixed ports, so they make way for the next test's.
+  // Each recorded test gets fresh services, stopped when it ends.
   afterEach(async () => {
     try {
       if (recording && opened) await recorded(opened);
