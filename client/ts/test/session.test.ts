@@ -90,17 +90,19 @@ test("nesting a locator inside another sends a within chain", async () => {
 test("every intent maps to act.perform, with text where it takes one", async () => {
   const { daemon, session } = await started();
   const box = session.app.textbox("Card number");
-  daemon.answers.push(actPass, actPass, actPass, actPass);
+  daemon.answers.push(actPass, actPass, actPass, actPass, actPass, actPass);
   await box.type("4242");
   await session.app.role("combobox", "Country").choose("Wales");
   await box.scroll();
   await box.hover();
+  await session.app.checkbox("Gift wrap").check();
+  await session.app.checkbox("Gift wrap").uncheck();
   assert.deepEqual(
     daemon.calls.map((c) => {
       const p = c.params as { intent: string; text?: string };
       return [p.intent, p.text];
     }),
-    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined]],
+    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined], ["check", undefined], ["uncheck", undefined]],
   );
 });
 
@@ -153,6 +155,22 @@ test("a locator can name a part of a name", async () => {
     ],
   );
   assert.deepEqual((daemon.calls[2]!.params as { expect: unknown }).expect, { count: 3 });
+});
+
+test("what is checked, selected or current is asked for either way", async () => {
+  const { daemon, session } = await started();
+  const it = expect(session.app.role("switch", "Dark"));
+  daemon.answers.push(pass, pass, pass, pass, pass, pass);
+  await it.toBeChecked();
+  await it.toBeChecked(false);
+  await it.toBeSelected();
+  await it.toBeSelected(false);
+  await it.toBeCurrent();
+  await it.toBeCurrent(false);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ checked: true }, { checked: false }, { selected: true }, { selected: false }, { current: true }, { current: false }],
+  );
 });
 
 test("a failed action on a part of a name says so", async () => {

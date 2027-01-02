@@ -301,6 +301,23 @@ text "Free"
 "##,
     },
     Fixture {
+        name: "one partly ticked is mixed, and the current one of a set is current",
+        html: r##"<label><input type="checkbox" id="all" checked> All</label>
+       <div role="checkbox" aria-checked="mixed" tabindex="0">Some</div>
+       <nav><a href="#a" aria-current="page">Home</a> <a href="#b" aria-current="false">Help</a>
+       <a href="#c" aria-current="">Jobs</a></nav>
+       <script>document.getElementById("all").indeterminate = true</script>"##,
+        tree: r##"
+checkbox "All" [focusable mixed] {press}
+text "All"
+checkbox "Some" [focusable mixed] {press}
+navigation ""
+  link "Home" [focusable current] {press}
+  link "Help" [focusable] {press}
+  link "Jobs" [focusable] {press}
+"##,
+    },
+    Fixture {
         name: "a select is a combobox whose value is the chosen option",
         html: r##"<label for="c">Country</label>
        <select id="c"><option>France</option><option selected>Spain</option></select>"##,

@@ -135,6 +135,11 @@ export class Element extends Scope {
   tap(): Promise<ActResult> { return this.#act("tap"); }
   type(text: string): Promise<ActResult> { return this.#act("type", text); }
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
+  /** Presses it if it is not checked, and fails if it still is not. */
+  check(): Promise<ActResult> { return this.#act("check"); }
+  /** Presses it if it is checked, and fails if it still is. One that is partly
+   * checked fails: a press would check it. */
+  uncheck(): Promise<ActResult> { return this.#act("uncheck"); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
@@ -180,6 +185,11 @@ export class Expectation {
   toBeHidden(): Promise<AssertResult> { return this.#check({ visible: false }); }
   toBeEnabled(): Promise<AssertResult> { return this.#check({ enabled: true }); }
   toBeDisabled(): Promise<AssertResult> { return this.#check({ enabled: false }); }
+  /** Checked, or with false, not. A box that is partly checked is neither. */
+  toBeChecked(checked = true): Promise<AssertResult> { return this.#check({ checked }); }
+  toBeSelected(selected = true): Promise<AssertResult> { return this.#check({ selected }); }
+  /** Whether it says it is the current one, such as the link to the open page. */
+  toBeCurrent(current = true): Promise<AssertResult> { return this.#check({ current }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
   /** How many elements match, of those a person can see. */
