@@ -4387,6 +4387,25 @@ async fn a_browserless_session_s_run_records_the_dep_hash_it_was_given() {
 }
 
 #[tokio::test]
+async fn a_browserless_session_whose_test_failed_has_a_run_that_failed() {
+    let dir = repo("slice = \"both\"", "");
+    let engine = Wired::for_repo(dir.path()).unwrap();
+    let session = Session {
+        id: "s-api".into(),
+        run: "r-api".into(),
+        test: Some("@acme/shop::orders".into()),
+        capabilities: Vec::new(),
+        fork: None,
+        dep_hash: None,
+        client: SessionClient::None,
+    };
+    engine.session_started(&session).await.unwrap();
+    engine.session_failed(&session).await.unwrap();
+    engine.session_ended(&session).await.unwrap();
+    assert_eq!(engine.run_info("r-api").unwrap().outcome, RunOutcome::Fail);
+}
+
+#[tokio::test]
 async fn a_fork_s_page_and_its_services_leave_the_test_s_tape_alone() {
     let Some(options) = browser() else { return };
     let dir = repo("slice = \"both\"", "");

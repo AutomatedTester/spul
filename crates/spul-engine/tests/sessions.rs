@@ -207,6 +207,20 @@ async fn a_failed_check_makes_the_session_run_fail() {
     assert_eq!(c.run(run).outcome, RunOutcome::Fail);
 }
 
+/// A check of the test's own, which Spul did not see: the client says so.
+#[tokio::test]
+async fn a_session_whose_test_failed_has_a_run_that_failed() {
+    let Some(options) = browser() else { return };
+    let c = Client::new(Some(options));
+    let new = c.ok(Method::SessionNew, json!({})).await;
+    let (s, run) = (&new["session"], new["run"].as_str().unwrap());
+    c.ok(Method::AppOpen, json!({"session": s, "url": url(PAGE)}))
+        .await;
+    c.ok(Method::SessionEnd, json!({"session": s, "failed": true}))
+        .await;
+    assert_eq!(c.run(run).outcome, RunOutcome::Fail);
+}
+
 /// The run's events, as JSON.
 async fn events(c: &Client, run: &str) -> Vec<Value> {
     c.ok(Method::TimelineQuery, json!({"run": run})).await["events"]

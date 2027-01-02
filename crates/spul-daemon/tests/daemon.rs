@@ -112,6 +112,8 @@ struct Fake {
     wide: bool,
     /// How many times `session_ended` ran.
     ended: AtomicUsize,
+    /// What the engine was told of each session's end, in order.
+    told: std::sync::Mutex<Vec<&'static str>>,
 }
 
 /// Sends on drop, so a test can see a call's future was dropped.
@@ -126,8 +128,13 @@ impl Drop for DropSignal {
 
 #[async_trait]
 impl Engine for Fake {
+    async fn session_failed(&self, _: &Session) -> EngineResult<()> {
+        self.told.lock().unwrap().push("failed");
+        Ok(())
+    }
     async fn session_ended(&self, _: &Session) -> EngineResult<()> {
         self.ended.fetch_add(1, Ordering::SeqCst);
+        self.told.lock().unwrap().push("ended");
         Ok(())
     }
     async fn app_open(&self, _: &Session, p: AppOpenParams) -> EngineResult<AppOpenResult> {
@@ -297,6 +304,25 @@ async fn an_ended_session_is_gone() {
     assert_eq!(e.data.kind, ErrorKind::NotFound);
     let e = err(rpc(&daemon, "session.end", json!({"session": s})).await);
     assert_eq!(e.data.kind, ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn the_engine_hears_that_a_session_s_test_failed_before_it_ends() {
+    for (failed, want) in [
+        (json!(true), &["failed", "ended"][..]),
+        (json!(false), &["ended"][..]),
+    ] {
+        let fake = Arc::new(Fake::default());
+        let daemon = Daemon::new(SharedFake(fake.clone()));
+        let (s, _) = new_session(&daemon).await;
+        ok(rpc(
+            &daemon,
+            "session.end",
+            json!({"session": s, "failed": failed}),
+        )
+        .await);
+        assert_eq!(*fake.told.lock().unwrap(), want, "{failed}");
+    }
 }
 
 // ---------------------------------------------------------------- the third outcome
@@ -859,6 +885,9 @@ struct SharedFake(Arc<Fake>);
 
 #[async_trait]
 impl Engine for SharedFake {
+    async fn session_failed(&self, s: &Session) -> EngineResult<()> {
+        self.0.session_failed(s).await
+    }
     async fn session_ended(&self, s: &Session) -> EngineResult<()> {
         self.0.session_ended(s).await
     }

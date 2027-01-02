@@ -62,6 +62,13 @@ test("open and end are one call each", async () => {
   ]);
 });
 
+test("end can say that the session's test failed", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push({});
+  await session.end({ failed: true });
+  assert.deepEqual(daemon.calls, [{ method: "session.end", params: { session: "s1", failed: true } }]);
+});
+
 test("app.button(name).tap() is one act.perform with a role-and-name locator", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass);

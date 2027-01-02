@@ -39,6 +39,7 @@ test("a promoted test runs in a session named after it and ends it", async () =>
     ["session.new", "app.open", "session.end"],
   );
   assert.deepEqual(caller.calls[0]?.params, { test: "@app::pays" });
+  assert.deepEqual(caller.calls.at(-1)?.params, { session: "s1" });
   assert.deepEqual(todos, []);
 });
 
@@ -58,7 +59,17 @@ test("an app failure fails the test, and the session still ends", async () => {
     }),
     SpulFailure,
   );
-  assert.equal(caller.calls.at(-1)?.method, "session.end");
+  assert.deepEqual(caller.calls.at(-1), { method: "session.end", params: { session: "s1", failed: true } });
+});
+
+test("a check of the test's own that fails is the session's failure too, which Spul could not see", async () => {
+  const caller = new Fake();
+  const { t } = context();
+  await assert.rejects(
+    runPromoted(t, caller, "pays", {}, () => Promise.resolve(assert.equal("12.00", "10.00"))),
+    assert.AssertionError,
+  );
+  assert.deepEqual(caller.calls.at(-1), { method: "session.end", params: { session: "s1", failed: true } });
 });
 
 test("a code is on the error, and in the message that a test runner reports", async () => {
@@ -109,7 +120,7 @@ for (const [what, error] of [
     assert.equal(todos.length, 1);
     // How `spul test` tells it from a test skipped on purpose.
     assert.match(todos[0] ?? "", new RegExp(`^tool_error: .*${error.message}`));
-    assert.equal(caller.calls.at(-1)?.method, "session.end");
+    assert.deepEqual(caller.calls.at(-1), { method: "session.end", params: { session: "s1" } });
   });
 }
 
