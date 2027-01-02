@@ -127,7 +127,8 @@ footer {
 
 nav {
   display: flex;
-  gap: 22px;
+  flex-wrap: wrap;
+  gap: 0 22px;
 }
 
 nav a {
@@ -175,6 +176,11 @@ nav a {
 
 .story p {
   max-width: 760px;
+}
+
+.story .demo {
+  margin-top: 28px;
+  font-weight: 700;
 }
 
 ol {
@@ -241,6 +247,11 @@ section {
 .across > * {
   flex: 1 1 320px;
   min-width: 0;
+}
+
+.across div {
+  display: grid;
+  gap: 18px;
 }
 
 footer {

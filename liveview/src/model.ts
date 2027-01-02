@@ -321,20 +321,28 @@ function leadsTo(from: TraceStep, to: TraceStep, spans: Map<string, TraceStep>):
 interface LocatorLike {
   role?: string;
   name?: string;
+  contains?: string;
   handle?: string;
   within?: LocatorLike;
 }
 
+function named({ name, contains }: LocatorLike): string {
+  if (contains !== undefined) return ` containing "${contains}"`;
+  return name === undefined ? "" : ` "${name}"`;
+}
+
 export function describeLocator(locator: LocatorLike): string {
-  const self = locator.handle !== undefined ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = locator.handle !== undefined ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describeLocator(locator.within)}` : self;
 }
 
 function describeExpect(expect: Record<string, unknown>): string {
   return Object.entries(expect)
-    .map(([key, value]) =>
-      key === "visible" ? (value ? "visible" : "hidden") : key === "enabled" ? (value ? "enabled" : "disabled") : `${key} ${JSON.stringify(value)}`,
-    )
+    .map(([key, value]) => {
+      if (key === "visible") return value ? "visible" : "hidden";
+      if (key === "enabled") return value ? "enabled" : "disabled";
+      return typeof value === "boolean" ? `${value ? "" : "not "}${key}` : `${key} ${JSON.stringify(value)}`;
+    })
     .join(", ");
 }
 
@@ -386,7 +394,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   else if (intent === "upload") what = `upload ${(body["files"] as { path: string }[]).map((f) => f.path).join(", ")} to ${locator}`;
   else if (intent === "drag") what = `drag ${locator} to ${describeLocator((body["to"] as { locator: LocatorLike }).locator)}`;
   else if (intent === "choose") what = `choose ${JSON.stringify(body["text"])} in ${locator}`;
-  else if (intent === "assert") what = `assert ${locator} ${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
+  else if (intent === "assert") what = `assert ${locator}${locator && " "}${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
   else what = `${intent} ${locator}`;
   const outcome = body["outcome"] === undefined ? "" : `: ${String(body["outcome"])}`;
   const detail = body["detail"] === undefined ? "" : `: ${String(body["detail"])}`;

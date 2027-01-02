@@ -165,9 +165,8 @@ pub enum Verdict {
     Answered(Option<AnsweredBy>),
     /// Nothing declared answers it: the test fails with its name.
     Refused,
-    /// The browser's own request for `/favicon.ico`, which no page asked
-    /// for and nothing declared answers: answered 404, never taped and
-    /// never refused. Firefox makes it; Chrome headless does not.
+    /// The browser's own request for a page's icon, which nothing declared
+    /// answers: answered 404, never taped and never refused.
     BrowserFavicon,
     /// The world could not decide (such as a fixture tie, or a fixture file
     /// that cannot be read): a tool error, never a pass or a fail.
@@ -244,6 +243,8 @@ struct State {
     /// Fixtures added while gating, for the task to hand its gate before
     /// it decides the next request.
     added: Vec<(String, Fixture)>,
+    /// Whether the app has no network: see [`Interceptor::set_offline`].
+    offline: bool,
     /// Record mode: one slot per request sent, filled when it completes.
     slots: Vec<Option<TapeEntry>>,
     /// In front of services, each slot's place on their recording.
@@ -569,6 +570,7 @@ fn is_network_event(event: &BidiEvent) -> bool {
             | "network.responseStarted"
             | "network.responseCompleted"
             | "network.fetchError"
+            | "browsingContext.downloadWillBegin"
     )
 }
 
@@ -750,6 +752,8 @@ impl Interceptor {
             collector: me.collector.clone(),
             request_bodies,
             fixtures: Fixtures { root: options.root },
+            headers: options.world.headers.unwrap_or_default(),
+            carries: HashSet::new(),
             bodies: JoinSet::new(),
             seen: HashMap::new(),
             sizes: HashMap::new(),
@@ -763,6 +767,7 @@ impl Interceptor {
             redirected: HashMap::new(),
             caught: HashMap::new(),
             catches: caught,
+            files: HashMap::new(),
         };
         lock(&me.state).failed = Some(HashSet::new());
         let (stop, stopped) = oneshot::channel();
@@ -819,6 +824,13 @@ impl Interceptor {
     /// they answer nothing.
     pub fn add_fixtures(&self, fixtures: impl IntoIterator<Item = (String, Fixture)>) {
         lock(&self.state).added.extend(fixtures);
+    }
+
+    /// Fails each request the browser sends from now on, whatever would have
+    /// answered it, or answers them again. A browser that is offline still
+    /// takes an answer from the gate.
+    pub fn set_offline(&self, offline: bool) {
+        lock(&self.state).offline = offline;
     }
 
     /// Holds, or resumes releasing, the responses the gate gives: see
@@ -1224,20 +1236,42 @@ impl Fixtures {
 /// The parameters that let `request` go on to the network, in the trace
 /// `traceparent` names. Headers given to `network.continueRequest` replace
 /// all of the request's, so its own go along.
-fn continue_with(request: &str, headers: &Value, traceparent: Option<&str>) -> Value {
-    let (Some(traceparent), Some(headers)) = (traceparent, headers.as_array()) else {
+///
+/// `changed` says whether `headers` differ from those the browser has.
+fn continue_with(
+    request: &str,
+    headers: &Value,
+    changed: bool,
+    traceparent: Option<&str>,
+) -> Value {
+    if !headers.is_array() || (traceparent.is_none() && !changed) {
         return json!({"request": request});
-    };
-    let own = headers.iter().filter(|h| {
-        let name = h["name"].as_str().unwrap_or_default();
-        !name.eq_ignore_ascii_case("traceparent")
-    });
-    let mut headers: Vec<Value> = own.cloned().collect();
-    headers.push(json!({
-        "name": "traceparent",
-        "value": {"type": "string", "value": traceparent},
-    }));
+    }
+    let mut headers = headers.clone();
+    if let Some(traceparent) = traceparent {
+        set_header(&mut headers, "traceparent", traceparent);
+    }
     json!({"request": request, "headers": headers})
+}
+
+/// Gives a request the header `name`, in place of its own of that name.
+/// `headers` are as BiDi has them.
+fn set_header(headers: &mut Value, name: &str, value: &str) {
+    let Some(headers) = headers.as_array_mut() else {
+        return;
+    };
+    headers.retain(|h| !is_named(h, name));
+    headers.push(json!({"name": name, "value": {"type": "string", "value": value}}));
+}
+
+fn is_named(header: &Value, name: &str) -> bool {
+    let its = header["name"].as_str().unwrap_or_default();
+    its.eq_ignore_ascii_case(name)
+}
+
+/// Whether `url` is of the app's origin, if it has one yet.
+fn is_of(url: &str, app: Option<&str>) -> bool {
+    app.is_some() && tape::app_origin(url).as_deref() == app
 }
 
 /// Whether a `network.beforeRequestSent` is a network request that no
@@ -1484,7 +1518,7 @@ fn bytes_text(v: &Value) -> Option<String> {
 }
 
 /// Whether a request with this method can carry a body worth taping.
-fn has_request_body(method: &str) -> bool {
+pub fn has_request_body(method: &str) -> bool {
     !["GET", "HEAD", "OPTIONS"]
         .iter()
         .any(|m| m.eq_ignore_ascii_case(method))
@@ -1688,7 +1722,9 @@ fn page_body(bytes: &Value, size: usize, content_type: &str) -> Option<Bytes> {
 /// is enough: <https://issues.chromium.org/issues/600808126>.
 ///
 /// `None` when the event does not have all of it, as for a form with a file,
-/// and in other browsers.
+/// and in other browsers. The catcher reads a form with a file for a
+/// service instead, for the same bug, unless the page names the service by its
+/// port on this machine, which takes no proxy: see [`Task::fetch_file`].
 fn told_body(request: &Value) -> Option<Bytes> {
     let size = request["bodySize"].as_u64()?;
     if size > MAX_RECORDED_BODY {
@@ -1860,6 +1896,10 @@ struct Task {
     /// Whether the collector keeps request data.
     request_bodies: bool,
     fixtures: Fixtures,
+    /// What the app's own servers get with each request, by name.
+    headers: BTreeMap<String, String>,
+    /// The requests that have been given those, by id.
+    carries: HashSet<String>,
     /// Record mode: response bodies being fetched, off the event path so a
     /// slow `network.getData` never holds up answering a request.
     bodies: JoinSet<()>,
@@ -1883,6 +1923,9 @@ struct Task {
     /// The requests caught, until the browser is done with them.
     caught: HashMap<Hop, CaughtHop>,
     catches: mpsc::UnboundedSender<Caught>,
+    /// The forms with a file that the browser sends to the catcher, until
+    /// they are answered: see [`Task::fetch_file`].
+    files: HashMap<Hop, WithFile>,
     /// The method and URL of each image that nothing held, by its request's
     /// id: an escape, unless its response says that the page had it already.
     at_hand: HashMap<String, String>,
@@ -1911,6 +1954,25 @@ struct CaughtHop {
     /// Whether the browser may refuse the page the answer. It then says that
     /// the request failed.
     refusable: bool,
+}
+
+/// Whether the browser refused a command because the page that made the request
+/// has gone. Chrome has a word of its own for one held as the page left.
+fn is_gone(e: &BidiError) -> bool {
+    matches!(e, BidiError::Command { error, message, .. }
+        if error == "no such request" || message.contains("Invalid InterceptionId"))
+}
+
+/// A form with a file, which the gate let the browser send to the catcher.
+enum WithFile {
+    /// Its service is asked once the catcher has its body.
+    OnItsWay {
+        services: Arc<ServiceGate>,
+        asked: Box<PageRequest>,
+        index: usize,
+    },
+    /// The catcher holds it for its service's answer.
+    Held(oneshot::Sender<Reply>),
 }
 
 /// Marks the task ended when dropped, even by a panic, and wakes whoever
@@ -2025,6 +2087,10 @@ impl Task {
     async fn handle(&mut self, event: BidiEvent) {
         {
             let result = match event.method.as_str() {
+                "browsingContext.downloadWillBegin" => {
+                    self.download(&event.params);
+                    Ok(())
+                }
                 "network.beforeRequestSent" => self.before_request(&event.params).await,
                 "network.responseCompleted" => {
                     self.was_at_hand(&event.params);
@@ -2086,6 +2152,37 @@ impl Task {
         })
     }
 
+    /// The headers a request goes on with, given its own, and whether they are
+    /// others. One `to_app`, to the app's own servers, gets the world's. The
+    /// browser may take those along to where a redirect leads, and they are
+    /// for no one else.
+    fn with_the_worlds(&mut self, id: &str, own: &Value, to_app: bool) -> (Value, bool) {
+        let mut headers = own.clone();
+        if self.headers.is_empty() {
+            return (headers, false);
+        }
+        if to_app {
+            for (name, value) in &self.headers {
+                set_header(&mut headers, name, value);
+            }
+            self.carries.insert(id.to_owned());
+            return (headers, true);
+        }
+        let (true, Some(all)) = (self.carries.contains(id), headers.as_array_mut()) else {
+            return (headers, false);
+        };
+        let before = all.len();
+        all.retain(|h| {
+            let value = bytes_text(&h["value"]);
+            let ours = |(name, ours): (&String, &String)| {
+                is_named(h, name) && value.as_deref() == Some(ours)
+            };
+            !self.headers.iter().any(ours)
+        });
+        let changed = all.len() != before;
+        (headers, changed)
+    }
+
     async fn before_request(&mut self, params: &Value) -> ToolResult<()> {
         let hop = (
             params["request"]["request"]
@@ -2142,14 +2239,18 @@ impl Task {
         let url = request["url"].as_str().unwrap_or_default().to_owned();
         let redirect_count = params["redirectCount"].as_u64().unwrap_or(0);
         let periodic = self.gate.is_poll(&method, &url);
-        let (app, added, tracer) = {
+        let (app, added, tracer, offline) = {
             let mut state = lock(&self.state);
             let added = std::mem::take(&mut state.added);
-            (state.app_origin.clone(), added, state.tracer.clone())
+            (
+                state.app_origin.clone(),
+                added,
+                state.tracer.clone(),
+                state.offline,
+            )
         };
         // Asked with the state unlocked: it may wait on another lock.
         let traceparent = tracer.and_then(|t| (t.0)(&id));
-        let onwards = || continue_with(&id, &request["headers"], traceparent.as_deref());
         if let (Some(app), None) = (&app, self.gate.app_origin()) {
             self.gate.set_app_origin(app);
         }
@@ -2157,11 +2258,9 @@ impl Task {
             self.gate.add_fixture(name, fixture);
         }
         let navigation = loads_page(params);
-        // The browser's own favicon request is no part of the page.
-        let services = self
-            .services
-            .clone()
-            .filter(|_| !is_browser_favicon(params));
+        // The browser's own request for an icon is no part of the page.
+        let icon = is_browser_favicon(params);
+        let services = self.services.clone().filter(|_| !offline && !icon);
         let from_file = self.gate.serves_file(&method, &url, navigation);
         let faults = services
             .as_ref()
@@ -2177,6 +2276,11 @@ impl Task {
         let by_fault = services
             .as_ref()
             .and_then(|s| by_fault((&id, &method), s, &faults, service.is_some(), navigation));
+        let by_fault = if offline {
+            Some(ByFault::Now("network.failRequest", json!({"request": id})))
+        } else {
+            by_fault
+        };
         let service = match (&by_fault, services) {
             (None, _) => service,
             // The gate keeps the answer, and shows what waits for it.
@@ -2186,11 +2290,15 @@ impl Task {
             }
             (Some(_), _) => None,
         };
+        let to_app = service.is_some() || is_of(&url, app.as_deref());
+        let (headers, changed) = self.with_the_worlds(&id, &request["headers"], to_app);
+        let onwards = || continue_with(&id, &headers, changed, traceparent.as_deref());
         let (mut differs, mut unread) = (None, false);
         let decision = match &service {
             // Nothing else answers for it.
             Some(_) => Ok(Decision::Open),
             None if by_fault.is_some() => Ok(Decision::Open),
+            None if icon => self.gate.decide_icon(&method, &url),
             None if self.gate.asks_tape(&method, &url, navigation) => {
                 let key = (id.clone(), redirect_count);
                 lock(&self.state).reading.insert(key);
@@ -2201,8 +2309,17 @@ impl Task {
             }
             None => self.gate.decide_sent(&method, &url, navigation, None),
         };
-        let favicon = is_browser_favicon(params)
-            && matches!(decision, Ok(Decision::Refused | Decision::Record));
+        let of_a_service = || {
+            self.services
+                .as_ref()
+                .is_some_and(|s| s.names(&url).is_some())
+        };
+        let unanswered = icon
+            && match &decision {
+                Ok(Decision::Refused | Decision::Record) => true,
+                Ok(Decision::Open) => by_fault.is_none() && of_a_service(),
+                _ => false,
+            };
         let told_by_fault = matches!(by_fault, Some(ByFault::Now(..)));
         let (verdict, command, args) = match decision {
             _ if by_fault.is_some() => match by_fault {
@@ -2219,7 +2336,7 @@ impl Task {
                     onwards(),
                 ),
             },
-            _ if favicon => (
+            _ if unanswered => (
                 Verdict::BrowserFavicon,
                 "network.provideResponse",
                 provide(&id, 404, &[], None),
@@ -2269,7 +2386,7 @@ impl Task {
                 let slot = state.slots.len();
                 state.slots.push(None);
                 state.places.extend(place);
-                let headers = recorded_request_headers(&request["headers"]);
+                let headers = recorded_request_headers(&headers);
                 if posts_file(request) {
                     state.tool_errors.push(format!(
                         "{method} {url}: its request body could not be taped, as the \
@@ -2373,7 +2490,7 @@ impl Task {
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
-                headers: page_headers(&request["headers"], &asked.1, traceparent.as_deref()),
+                headers: page_headers(&headers, &asked.1, traceparent.as_deref()),
                 body: Bytes::new(),
                 taped_as: taped.then(|| tape::to_taped(&asked.1, app.as_deref())),
                 method: asked.0,
@@ -2424,6 +2541,13 @@ impl Task {
         index: usize,
     ) {
         self.asked.insert(key.clone());
+        let request = &params["request"];
+        let url = request["url"].as_str().unwrap_or_default();
+        let catching = lock(&self.state).catching && !self.caught.contains_key(&key);
+        if catching && posts_file(request) && catcher::is_catchable(url) {
+            self.fetch_file(services, asked, key, index).await;
+            return;
+        }
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(params, &asked.method, kind);
@@ -2431,7 +2555,6 @@ impl Task {
             Ok(body) => asked.body = body,
             Err(why) => {
                 let method = &asked.method;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
                 let e = format!("{method} {url}: {why}");
                 {
                     let mut state = lock(&self.state);
@@ -2443,13 +2566,120 @@ impl Task {
                 return;
             }
         }
+        self.ask(services, asked, key, index);
+    }
+
+    /// Has the browser send a form with a file, whose body it does not tell
+    /// while it holds it (see [`told_body`]). It goes no further than the
+    /// catcher, which has all of it, and holds it until its service answers.
+    async fn fetch_file(
+        &mut self,
+        services: Arc<ServiceGate>,
+        asked: PageRequest,
+        key: Hop,
+        index: usize,
+    ) {
+        let asked = Box::new(asked);
+        let on_its_way = WithFile::OnItsWay {
+            services,
+            asked,
+            index,
+        };
+        self.files.insert(key.clone(), on_its_way);
+        let go = json!({"request": key.0});
+        match self.answer("network.continueRequest", go).await {
+            Ok(_) => {}
+            // The page went away: nothing waits for it.
+            Err(e) if is_gone(&e) => {
+                // Or Chrome takes no answer for it: see `send`.
+                if self.told.is_mixed_up(&key) {
+                    let mut state = lock(&self.state);
+                    let handled = &state.handled[index];
+                    let what = format!("{} {}", handled.method, handled.url);
+                    state.lost(&what);
+                }
+                self.give_up(&key);
+            }
+            Err(e) => {
+                self.files.remove(&key);
+                let why = format!("its file could not be read: {e}");
+                let answer = Err(SendError::Spul(why));
+                let _ = self.answers.send(Answered { key, answer, index });
+            }
+        }
+    }
+
+    /// Chrome tells nothing of the request for the file of a link with a
+    /// `download` attribute, and holds none. Nothing but the network or a
+    /// service can answer it, then: a catcher stops one to another host that
+    /// it can read.
+    fn download(&self, params: &Value) {
+        let url = params["url"].as_str().unwrap_or_default();
+        let told = params["navigation"].is_string();
+        if told || !on_the_network(url) {
+            return;
+        }
+        if self
+            .services
+            .as_ref()
+            .is_some_and(|s| s.names(url).is_some())
+        {
+            return;
+        }
+        let decision = self.gate.clone().decide_sent("GET", url, false, None);
+        if !matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. })) {
+            let why = format!(
+                "GET {url}: Chrome asks for the file of a link with a download attribute without \
+                 saying so, and Spul could not answer it (a browser gap)"
+            );
+            let mut state = lock(&self.state);
+            state.escaped.push(why.clone());
+            state.tool_errors.push(why);
+        }
+    }
+
+    /// Passes `missed` on to its service if it is a form with a file that is
+    /// on its way here. Gives it back if it is not.
+    fn file_came(&mut self, missed: Missed) -> Option<Missed> {
+        // Its type names what parts its fields, which is another for each
+        // form sent.
+        let kind = missed.headers.get("content-type");
+        let is_it = |index: usize, asked: &PageRequest| {
+            let state = lock(&self.state);
+            let handled = &state.handled[index];
+            kind == asked.headers.get("content-type")
+                && handled.method == missed.method
+                // Only the browser knows of a fragment.
+                && handled.url.split('#').next() == Some(&*missed.url)
+        };
+        let key = self.files.iter().find_map(|(key, file)| match file {
+            WithFile::OnItsWay { asked, index, .. } => is_it(*index, asked).then(|| key.clone()),
+            WithFile::Held(_) => None,
+        });
+        let Some(key) = key else { return Some(missed) };
+        let held = WithFile::Held(missed.reply);
+        if let Some(WithFile::OnItsWay {
+            services,
+            mut asked,
+            index,
+        }) = self.files.insert(key.clone(), held)
+        {
+            asked.body = missed.body;
+            self.ask(services, *asked, key, index);
+        }
+        None
+    }
+
+    /// Asks the service. Its answer comes back as [`Answered`].
+    fn ask(&mut self, services: Arc<ServiceGate>, asked: PageRequest, key: Hop, index: usize) {
         let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
             if let Some(answer) = services.ask(asked).await {
                 let _ = answers.send(Answered { key, answer, index });
             }
         });
-        // Begun here, so services are asked in the order the page asked.
+        // Begun here, so services are asked in the order the page asked. Only a
+        // form with a file is asked later, once it is here.
         if asking.as_mut().now_or_never().is_none() {
             self.asking.spawn(asking);
         }
@@ -2544,6 +2774,7 @@ impl Task {
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
         self.asked_by.remove(key);
+        self.files.remove(key);
         if let (true, Some(services)) = (self.asked.remove(key), &self.services) {
             services.give_up(key);
         }
@@ -2731,6 +2962,14 @@ impl Task {
         if self.caught.contains_key(&hop) {
             return self.answer_caught(hop, command, &args, redirect);
         }
+        if let Some(WithFile::Held(reply)) = self.files.remove(&hop) {
+            let answer = self.reply(&hop, command, &args);
+            if matches!(answer, Reply::Drop) {
+                self.told.refused(hop.clone());
+            }
+            self.redirected.extend(redirect.map(|r| (hop, r)));
+            return reply.send(answer).is_ok();
+        }
         match self.answer(command, args).await {
             Ok(_) => {
                 self.redirected.extend(redirect.map(|r| (hop.clone(), r)));
@@ -2796,6 +3035,9 @@ impl Task {
                 return;
             }
         };
+        let Some(missed) = self.file_came(missed) else {
+            return;
+        };
         let Missed {
             method,
             url,
@@ -2807,6 +3049,13 @@ impl Task {
         // be as one: a directory may answer it.
         let asked = json!({"request": {"method": method, "url": url}, "navigation": ""});
         if self.held_back(&method, &url, true).is_none() || self.to_record(&asked) {
+            // It has gone past the point where it would get them.
+            let mut state = lock(&self.state);
+            if !self.headers.is_empty() && is_of(&url, state.app_origin.as_deref()) {
+                state.tool_errors.push(format!(
+                    "{method} {url} reached the app without the world's headers (a browser gap)"
+                ));
+            }
             let _ = reply.send(Reply::Forward);
             return;
         }
@@ -2863,22 +3112,10 @@ impl Task {
         }
     }
 
-    /// Gives the browser the answer to a caught request. Gives whether it is
-    /// still there to take it.
-    fn answer_caught(
-        &mut self,
-        hop: Hop,
-        command: &str,
-        args: &Value,
-        redirect: Option<Redirect>,
-    ) -> bool {
-        let Some(caught) = self.caught.get_mut(&hop) else {
-            return false;
-        };
-        let Some(reply) = caught.reply.take() else {
-            return false;
-        };
-        let answer = match command {
+    /// What the catcher does with a request it holds, as `command` and its
+    /// `args` tell the browser of one that the browser holds.
+    fn reply(&self, hop: &Hop, command: &str, args: &Value) -> Reply {
+        match command {
             "network.provideResponse" => match response(args) {
                 Some(response) => {
                     let delivered = Delivered {
@@ -2891,6 +3128,24 @@ impl Task {
             },
             "network.continueRequest" => Reply::Forward,
             _ => Reply::Drop,
+        }
+    }
+
+    /// Gives the browser the answer to a caught request. Gives whether it is
+    /// still there to take it.
+    fn answer_caught(
+        &mut self,
+        hop: Hop,
+        command: &str,
+        args: &Value,
+        redirect: Option<Redirect>,
+    ) -> bool {
+        let answer = self.reply(&hop, command, args);
+        let Some(caught) = self.caught.get_mut(&hop) else {
+            return false;
+        };
+        let Some(reply) = caught.reply.take() else {
+            return false;
         };
         if let Reply::Answer(response, _) = &answer {
             let status = response.status().as_u16();

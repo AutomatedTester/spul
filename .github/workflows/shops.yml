@@ -179,7 +179,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # For a pull request ci.yml does this, with what its other jobs tested.
+  # For a pull request each job above checks its own row, and for a push to
+  # trunk ci.yml does this, with what its other jobs tested.
   table:
     name: The table of supported frameworks says what ran
     needs: shop

@@ -33,10 +33,22 @@ test("each target that is no shop's is tested by one part on each system and bro
   }
 });
 
+test("spul-engine's test files are shared by two jobs on Windows and in Firefox, none left out", () => {
+  const workflow = (name: string) => readFileSync(join(root, ".github/workflows", name), "utf8");
+  for (const [parts, file] of [[windows, "windows.yml"], [linux.filter((p) => p.browser === "firefox"), "ci.yml"]] as const) {
+    const [first, second, ...more] = parts.filter((p) => keeps(p.filter, "cargo:spul-engine"));
+    assert.ok(first?.tests, file);
+    assert.equal(second?.tests, `not (${first.tests})`);
+    assert.deepEqual(more, []);
+    // A job that did not keep to its files would run them all.
+    assert.match(workflow(file), /TESTS: \$\{\{ matrix\.tests \}\}/);
+  }
+});
+
 test("the service probes' own tests, which use no browser, run once on each system", () => {
   for (const target of ["py:spul-probe", "rb:ruby", "npm:@spul/probe-node", "npm:@spul/probe-conformance"]) {
     assert.deepEqual(linux.filter((p) => keeps(p.filter, target)).map((p) => `${p.part}, ${p.browser}`), ["spul ci, chrome"], target);
-    assert.deepEqual(windows.filter((p) => keeps(p.filter, target)).map((p) => p.part), ["spul ci"], target);
+    assert.deepEqual(windows.filter((p) => keeps(p.filter, target)).map((p) => p.part), ["probes"], target);
   }
   // The web probe's do.
   assert.equal(linux.filter((p) => keeps(p.filter, "npm:@spul/probe-web")).length, 2);
@@ -63,7 +75,7 @@ test("a crate's own test file runs that crate's tests and the checks", () => {
 
 test("a probe's own test file runs that probe's tests, not each service with the probe in it", () => {
   for (const file of ["probe/python/test/test_install.py", "probe/node/test/clock.test.ts"]) {
-    assert.deepEqual(names([reach(file, ["npm:@spul/shop-vue", "npm:@spul/checkout"], SHOPS)]), { linux: ["spul ci, chrome", "spul ci, firefox"], windows: ["spul ci"], shops: [] }, file);
+    assert.deepEqual(names([reach(file, ["npm:@spul/shop-vue", "npm:@spul/checkout"], SHOPS)]), { linux: ["spul ci, chrome", "spul ci, firefox"], windows: ["spul ci", "probes"], shops: [] }, file);
   }
 });
 
@@ -97,9 +109,11 @@ test("shared code of Spul runs a small check on Windows, and code for Unix none"
 
 test("the small check is of what the change can affect", () => {
   // A crate's own test file.
-  assert.deepEqual(names([["cargo:spul-engine", CHECKS]], "small").windows, ["Rust engine"]);
+  assert.deepEqual(names([["cargo:spul-engine", CHECKS]], "small").windows, ["Rust engine 1", "Rust engine 2"]);
   // A probe, whose own tests are in this part, though crates' tests load it too.
-  assert.deepEqual(names([["py:spul-probe", "cargo:spul", "cargo:spul-bench", CHECKS]], "small").windows, ["spul ci"]);
+  assert.deepEqual(names([["py:spul-probe", "cargo:spul", "cargo:spul-bench", CHECKS]], "small").windows, ["spul ci", "probes"]);
+  // "spul ci" has the suites that run services with the probe, and other packages.
+  assert.deepEqual(names([["npm:@spul/client", CHECKS]], "small").windows, ["spul ci"]);
   assert.deepEqual(names([[]], "small").windows, []);
 });
 
@@ -109,7 +123,7 @@ test("a file for Windows runs there what it can affect itself, not what the othe
     { reach: ["cargo:spul-engine", CHECKS], windows: "all" },
     { reach: ["npm:@spul/shop-rails"], windows: "all" },
   ], SHOPS);
-  assert.deepEqual(picked.windows.map((p) => p.part), ["spul ci", "Rust engine", "Rust build, gaps and bench", "Rust rest"]);
+  assert.deepEqual(picked.windows.map((p) => p.part), ["spul ci", "Rust engine 1", "Rust engine 2", "Rust build, gaps and bench", "Rust rest"]);
   assert.deepEqual(picked.shops, SHOPS);
   assert.deepEqual(picked.windowsShops, ["rails"]);
 });
@@ -269,6 +283,29 @@ console.log(JSON.stringify({ run: [{ target: "npm:@spul/" + files[0].split("/")[
   assert.equal(one["windows-shops"], "[]");
   const taken = outputs({ "examples/shop-vue/a.ts": 'if (process.platform === "win32") {}' }, spul);
   assert.equal(taken["windows-shops"], '["vue"]');
+});
+
+test("a run started by hand leaves out Windows, unless it is asked for", () => {
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const { GITHUB_STEP_SUMMARY: _, ...env } = process.env;
+  const run = (...args: string[]) => {
+    const out = execFileSync(process.execPath, [main, "--everything", ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return Object.fromEntries(out.trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+  };
+  const all = run();
+  assert.notEqual(all.windows, "[]");
+  assert.notEqual(all["windows-shops"], "[]");
+  // What is left out, the table of supported frameworks must not be read from.
+  assert.deepEqual(run("--no-windows"), { ...all, everything: "false", windows: "[]", "windows-shops": "[]" });
+
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const what = /WHAT: \$\{\{ (.*) \}\}/.exec(ci)![1]!;
+  const when = (event_name: string, ref: string, windows?: boolean) =>
+    new Function("github", "inputs", `return ${what}`)({ event_name, ref }, { windows }) as string;
+  assert.equal(when("pull_request", "refs/pull/1/merge"), "--base=HEAD^1");
+  assert.equal(when("push", "refs/heads/trunk"), "--everything");
+  assert.equal(when("workflow_dispatch", "refs/heads/one", false), "--everything --no-windows");
+  assert.equal(when("workflow_dispatch", "refs/heads/one", true), "--everything");
 });
 
 test("everything runs when the graph cannot be asked", { skip }, () => {

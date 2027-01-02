@@ -17,18 +17,22 @@
 //! `press` action, typing needs `type`. The root node's bounds are the
 //! viewport.
 
+mod address;
 mod app;
 mod assert;
 mod choices;
 mod clock;
 mod diff;
 mod drag;
+mod filling;
 mod keys;
 mod pipeline;
 #[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
 mod select_all;
 mod settle;
+mod tick;
 mod upload;
+mod view;
 
 #[cfg(test)]
 mod fake;
@@ -44,6 +48,7 @@ use spul_protocol::{
 use spul_semantic::{Resolution, TreeSource};
 use spul_timeline::TimelineWriter;
 
+pub use address::assert_url;
 pub use app::{App, Input};
 pub use assert::assert_history;
 pub use choices::closest;

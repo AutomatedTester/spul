@@ -1,7 +1,7 @@
 /**
  * Prints which jobs a CI run needs, as the outputs of a GitHub Actions step.
  *
- *     node .github/plan/src/main.ts --everything
+ *     node .github/plan/src/main.ts --everything [--no-windows]
  *     SPUL_BIN=target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
  *
  * What each changed file affects goes to stderr, and to the job's summary.
@@ -48,11 +48,12 @@ const { values } = parseArgs({
   options: {
     base: { type: "string" },
     everything: { type: "boolean", default: false },
+    "no-windows": { type: "boolean", default: false },
     root: { type: "string", default: fileURLToPath(new URL("../../..", import.meta.url)) },
   },
 });
 if (!values.everything && !values.base) {
-  console.error("usage: main.ts --everything | --base COMMIT [--root DIR]");
+  console.error("usage: main.ts --everything | --base COMMIT [--no-windows] [--root DIR]");
   process.exit(2);
 }
 
@@ -90,8 +91,10 @@ if (values.base) {
   }
 }
 
-const picked = plan(effects, shops);
+const all = plan(effects, shops);
+const picked = values["no-windows"] ? { ...all, everything: false, windows: [], windowsShops: [] } : all;
 const count = picked.linux.length + picked.windows.length + picked.shops.length * 2 + picked.windowsShops.length;
+if (values["no-windows"]) say("Nothing runs on Windows, as it was not asked for.");
 say(picked.everything ? "\nEvery job runs." : `\n${count} test jobs run.`);
 console.log(`everything=${picked.everything}`);
 console.log(`linux=${JSON.stringify(picked.linux)}`);

@@ -56,6 +56,9 @@ complete.
 - **A recording holds what the tests typed**, passwords included. It stays in
   `target/spul/timelines` on your machine until you delete it.
 
+A Playwright suite cannot be recorded. [Coming from
+Playwright](coming-from-playwright.md) says how to move its tests.
+
 ## Service addresses come from the environment
 
 **A rule of rung 5:** the app and its tests read the address of each service
@@ -72,6 +75,16 @@ ones your tests always use.
 
 An address that comes from a variable can be changed for a while. One that is
 written in the code cannot, and the broken code reaches that service.
+
+The app keeps its own names for those variables. Where Spul starts its
+services, say in `spul.toml` what each one holds, even a part of an address:
+
+```toml
+[services.shop.env]
+DB_HOST = "${databases.shop.host}"
+DB_PORT = "${databases.shop.port}"
+PRICING_API = "${services.pricing.url}/v1"
+```
 
 ### Using other services
 

@@ -90,17 +90,19 @@ test("nesting a locator inside another sends a within chain", async () => {
 test("every intent maps to act.perform, with text where it takes one", async () => {
   const { daemon, session } = await started();
   const box = session.app.textbox("Card number");
-  daemon.answers.push(actPass, actPass, actPass, actPass);
+  daemon.answers.push(actPass, actPass, actPass, actPass, actPass, actPass);
   await box.type("4242");
   await session.app.role("combobox", "Country").choose("Wales");
   await box.scroll();
   await box.hover();
+  await session.app.checkbox("Gift wrap").check();
+  await session.app.checkbox("Gift wrap").uncheck();
   assert.deepEqual(
     daemon.calls.map((c) => {
       const p = c.params as { intent: string; text?: string };
       return [p.intent, p.text];
     }),
-    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined]],
+    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined], ["check", undefined], ["uncheck", undefined]],
   );
 });
 
@@ -148,6 +150,57 @@ test("a role without a name and a test handle are valid locators", async () => {
     daemon.calls.map((c) => (c.params as { locator: unknown }).locator),
     [{ role: "main" }, { handle: "canvas-1" }],
   );
+});
+
+test("a locator can name a part of a name", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass, actPass, pass);
+  await session.app.button({ contains: "Pay" }).tap();
+  await session.app.role("row", { contains: "ada@example.com" }).button("Delete").tap();
+  await expect(session.app.role("text", { contains: "documents" })).toHaveCount(3);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { locator: unknown }).locator),
+    [
+      { role: "button", contains: "Pay" },
+      { role: "button", name: "Delete", within: { role: "row", contains: "ada@example.com" } },
+      { role: "text", contains: "documents" },
+    ],
+  );
+  assert.deepEqual((daemon.calls[2]!.params as { expect: unknown }).expect, { count: 3 });
+});
+
+test("what is checked, selected or current is asked for either way", async () => {
+  const { daemon, session } = await started();
+  const it = expect(session.app.role("switch", "Dark"));
+  daemon.answers.push(pass, pass, pass, pass, pass, pass);
+  await it.toBeChecked();
+  await it.toBeChecked(false);
+  await it.toBeSelected();
+  await it.toBeSelected(false);
+  await it.toBeCurrent();
+  await it.toBeCurrent(false);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ checked: true }, { checked: false }, { selected: true }, { selected: false }, { current: true }, { current: false }],
+  );
+});
+
+test("the page is loaded again, and its address checked, without a locator", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push({ version: 3, seq: 9 }, pass, { outcome: "fail", detail: "the page is at /login" });
+  await session.reload();
+  await expect(session).toHaveURL("/cart?*");
+  await assert.rejects(expect(session).toHaveURL("/cart"), /the page is at \/login/);
+  assert.deepEqual(daemon.calls.slice(0, 2), [
+    { method: "app.lifecycle", params: { session: "s1", event: "reload" } },
+    { method: "assert.state", params: { session: "s1", expect: { url: "/cart?*" } } },
+  ]);
+});
+
+test("a failed action on a part of a name says so", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push({ ...actPass, outcome: "fail" });
+  await assert.rejects(session.app.button({ contains: "Pay" }).tap(), /tap on button containing "Pay": fail/);
 });
 
 test("expect(...) matchers are one assert.state call each", async () => {
@@ -223,6 +276,24 @@ test("a failed action throws SpulFailure", async () => {
   const { daemon, session } = await started();
   daemon.answers.push({ outcome: "fail", received_by: "n9", diff: { from_version: 1, to_version: 1, ops: [] } });
   await assert.rejects(session.app.button("Pay").tap(), SpulFailure);
+});
+
+test("requests() lists what the app sent, with the rest behind a long list's handles", async () => {
+  const { daemon, session } = await started();
+  const sent = (seq: number) => ({ seq, method: "POST", url: "https://mail.test/send", phase: "response", json: { to: `ada${seq}@example.com` } });
+  daemon.answers.push(
+    { requests: [sent(1)], bytes: 90, handles: ["h:s.1.2.0"] },
+    { value: [sent(4)], bytes: 90, handles: [] },
+    { requests: [], bytes: 40, handles: [] },
+  );
+  const all = await session.requests({ url: "https://mail.test/*", method: "POST" });
+  assert.deepEqual(all, [sent(1), sent(4)]);
+  assert.deepEqual(await session.requests(), []);
+  assert.deepEqual(daemon.calls, [
+    { method: "request.list", params: { run: "r1", url: "https://mail.test/*", method: "POST" } },
+    { method: "handle.read", params: { handle: "h:s.1.2.0" } },
+    { method: "request.list", params: { run: "r1" } },
+  ]);
 });
 
 test("tree() and timeline() are one call each, timeline on the session's run", async () => {
@@ -333,4 +404,18 @@ test("send throws when the service refused or reset the connection", async () =>
     assert.match(error.message, /GET \/ to cart: refused/);
     return true;
   });
+});
+
+test("an action gives the files it saved, and reads them from the run", async () => {
+  const { daemon, session } = await started();
+  const text = "böard,3\n";
+  const value = Buffer.from(text).toString("base64");
+  const file = { name: "stock.csv", bytes: 9, handle: "h:d.7231.12" };
+  daemon.answers.push({ ...actPass, downloads: [file] }, { value, bytes: 80, handles: [] }, actPass);
+  const { downloads } = await session.app.link("Export").tap();
+  assert.deepEqual(downloads.map((d) => [d.name, d.bytes]), [["stock.csv", 9]]);
+  assert.equal(await downloads[0]?.text(), text);
+  const { method, params } = daemon.calls.at(-1)!;
+  assert.deepEqual([method, params], ["handle.read", { handle: "h:d.7231.12", max_bytes: 1036 }]);
+  assert.deepEqual((await session.app.link("Export").tap()).downloads, []);
 });

@@ -86,8 +86,8 @@ async fn files_are_picked_in_the_dialog_that_a_press_opens() {
     }
     let mut log = page.log().await;
     // Two files are read at once, and end in any order.
-    log[8..10].sort();
-    expected[8..10].sort();
+    log[7..9].sort();
+    expected[7..9].sort();
     assert_eq!(log, expected);
     page.close().await;
 }

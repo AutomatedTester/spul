@@ -6,11 +6,14 @@ use spul_protocol::protocol::{
     ActPerformParams, Bounds, Error, ErrorKind, Locator, Node, ProbeCommand, ProbeWheel,
 };
 
+use spul_semantic::Place;
+
 use crate::{
     pipeline::{
-        centre, choose, describe, in_view, landed_elsewhere, not_actionable, probe, settle_and_log,
-        visible, Aim, Chosen,
+        choose, describe, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
+        stands, tell, visible, Aim, Chosen,
     },
+    view::{centre, cut},
     ActResult, Actor, Input, Settled,
 };
 
@@ -22,6 +25,8 @@ const LIFT: f64 = 10.0;
 pub(crate) struct Landing {
     /// The element, as it was before the drag.
     pub node: Node,
+    /// Where it is, among the frames.
+    pub place: Place,
     /// The point in it.
     pub at: (f64, f64),
 }
@@ -117,13 +122,13 @@ pub(crate) async fn drag(
     if let Err(failed) = carried {
         // The probe waits for the button no more, and the next action starts
         // on a page at rest. The first error is the one to tell.
-        if probe(actor, ProbeCommand::DragReleased).await.is_ok() {
+        if tell(actor, aim, ProbeCommand::DragReleased).await.is_ok() {
             let _ = settle_and_log(actor, 1, Some(cause)).await;
         }
         return Err(failed);
     }
     let released = async {
-        probe(actor, ProbeCommand::DragReleased).await?;
+        tell(actor, aim, ProbeCommand::DragReleased).await?;
         settle_and_log(actor, 1, Some(cause)).await
     }
     .await;
@@ -137,13 +142,32 @@ pub(crate) async fn drag(
     if settled.navigated || actor.app.document().await? != aim.document {
         return Ok(true);
     }
-    if probe(actor, ProbeCommand::DragEnded).await? != Value::Bool(true) {
+    // Nor does one that took its place in the frame.
+    if !stands(actor, aim).await? {
+        return Ok(false);
+    }
+    let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+    if probe_in(actor, frame, ProbeCommand::DragEnded).await? != Value::Bool(true) {
+        let elsewhere = aim.drop.as_ref().and_then(|d| d.place.frame.as_deref()) != frame;
+        if elsewhere {
+            return Err(Error::new(
+                ErrorKind::ToolError,
+                format!(
+                    "Spul cannot tell whether {} \"{}\" was dropped: the browser drags it by \
+                     itself, and its page heard of no drop. Where to drop it is in another frame, \
+                     which may have",
+                    aim.role, aim.name
+                ),
+            ));
+        }
         return Err(Error::new(
             ErrorKind::ToolError,
             format!(
                 "{} \"{}\" was not dropped: the browser drags it by itself, as something \
-                 draggable or selected, and did not drop it as the button was released. Firefox never does, for a tool \
-                 that drives it: https://bugzilla.mozilla.org/show_bug.cgi?id=1515879",
+                 draggable or selected, and did not drop it as the button was released. For a \
+                 tool that drives it, Firefox never does \
+                 (https://bugzilla.mozilla.org/show_bug.cgi?id=1515879), and Chrome does not in a \
+                 frame of another site",
                 aim.role, aim.name
             ),
         ));
@@ -172,6 +196,18 @@ async fn carry(
     let (Some(from), Some(drop), Some(to)) = (aim.point, &aim.drop, &params.to) else {
         return Err(nowhere());
     };
+    let leaves = aim.frame.as_ref().is_some_and(|f| !f.holds(&drop.place));
+    if leaves && !actor.app.drags_out_to(drop.at) {
+        return Err(Error::new(
+            ErrorKind::ToolError,
+            format!(
+                "{} \"{}\" was not dragged: where to drop it is out of a frame that it is in, and \
+                 a tool that drives the browser cannot move the mouse there. Firefox takes no \
+                 point outside the frame, and Chrome none above or left of it",
+                aim.role, aim.name
+            ),
+        ));
+    }
     let not_dragged = |why: &str| {
         not_actionable(
             format!("{} \"{}\" was not dragged: {why}", aim.role, aim.name),
@@ -183,8 +219,9 @@ async fn carry(
     let step = |input| async {
         // Another page knows nothing of what is dragged, and as one comes, what
         // the page is asked can fail.
-        match step(actor, input, cause).await {
+        match step(actor, aim, input, cause).await {
             Ok(settled) if settled.navigated || landed_elsewhere(&settled, aim) => Err(gone()),
+            Ok(_) if aim.frame.is_some() && !stands(actor, aim).await? => Err(gone()),
             Ok(_) => Ok(()),
             Err(failed) => match actor.app.document().await {
                 Ok(document) if document != aim.document => Err(gone()),
@@ -212,7 +249,7 @@ async fn carry(
         drop.at.0 + now.bounds.x - drop.node.bounds.x,
         drop.at.1 + now.bounds.y - drop.node.bounds.y,
     );
-    if !visible(now) || !in_view(&now.bounds, &look.root.bounds) {
+    if !visible(now) || cut(&look.root, now).is_some() {
         return Err(not_dragged(&format!(
             "{} went out of view as it was lifted",
             describe(now)
@@ -228,9 +265,9 @@ async fn carry(
 }
 
 /// Sends one input of the drag, tells the probe of it, and settles.
-async fn step(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
+async fn step(actor: &Actor<'_>, aim: &Aim, input: Input, cause: &str) -> ActResult<Settled> {
     let marks = actor.app.marks(&input);
     actor.app.input(input).await?;
-    probe(actor, ProbeCommand::DragHeld).await?;
+    tell(actor, aim, ProbeCommand::DragHeld).await?;
     settle_and_log(actor, marks + 1, Some(cause)).await
 }

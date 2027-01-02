@@ -11,10 +11,22 @@ snapshot = "two-runs-one-failed"
 tapes = { dir = "tapes", requests = "fail", varies = ["sent_at", "card.nonce"] }
 clock = { mode = "virtual", start = "2026-01-01T09:00:00Z", soon_ms = 100 }
 
+[world.headers]
+x-forwarded-proto = "https"
+
+[world.cookies]
+consent = '{"ads":false}'
+
 [world.device]
 locale = "en-GB"
 timezone = "Europe/London"
 viewport = { width = 1280, height = 720, device_pixel_ratio = 2 }
+color_scheme = "dark"
+reduced_motion = true
+user_agent = "Spul/1.0"
+touch = true
+location = { latitude = 51.5, longitude = -0.12, accuracy = 20 }
+permissions = { notifications = "denied" }
 
 [world.fixtures.empty-index]
 match = { method = "GET", url = "http://127.0.0.1:*/timelines/index.json" }

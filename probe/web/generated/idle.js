@@ -23,6 +23,7 @@ var __spulIdle = (() => {
   var idle_exports = {};
   __export(idle_exports, {
     AWAIT_FRAMES: () => AWAIT_FRAMES,
+    CLICK_AFTER_TOUCH_MS: () => CLICK_AFTER_TOUCH_MS,
     FRAME_ANSWER_MS: () => FRAME_ANSWER_MS,
     FRAME_LOAD_MS: () => FRAME_LOAD_MS,
     INPUT: () => INPUT,
@@ -72,7 +73,7 @@ var __spulIdle = (() => {
       "dragstart",
       (e) => {
         if (!e.isTrusted) return;
-        const now = { start: e, dropped: false, ended: false };
+        const now = { start: e, dropped: false, ended: false, cut: false };
         carried = now;
         const ended = () => {
           now.ended = true;
@@ -92,6 +93,7 @@ var __spulIdle = (() => {
       { capture: true }
     );
     probe.handlers["drag.held"] = () => {
+      if (carried?.ended && !carried.dropped && !carried.start.defaultPrevented) carried.cut = true;
       tracker.mark(INPUT);
       letGo();
       return null;
@@ -106,7 +108,7 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["drag.ended"] = () => {
-      const ended = !carries() || carried?.dropped === true;
+      const ended = !carried?.cut && (!carries() || carried?.dropped === true);
       carried = void 0;
       return ended;
     };
@@ -119,6 +121,7 @@ var __spulIdle = (() => {
   // src/files.ts
   var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
   var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
+  var CLOSED_MS = 2e3;
   function wrap(of, name, by) {
     const native = of[name];
     if (typeof native !== "function") return;
@@ -145,6 +148,32 @@ var __spulIdle = (() => {
     }
     for (const name of BLOB_READERS) if (Blob) wrap(Blob.prototype, name, (native) => until(tracker, native));
     if (createImageBitmap) wrap(win, "createImageBitmap", (native) => until(tracker, native));
+  }
+  var takesFiles = (el) => el?.localName === "input" && el.type === "file";
+  function trackDialogs(win, tracker, setTimeout) {
+    const opens = (input) => {
+      if (win.navigator?.userActivation?.isActive === false) return void 0;
+      const end = tracker.begin("pick file");
+      for (const type of ["cancel", "change"]) input.addEventListener(type, end, { once: true });
+      setTimeout(end, CLOSED_MS);
+      return end;
+    };
+    win.addEventListener?.("click", (e) => {
+      const input = e.composedPath()[0];
+      if (!takesFiles(input)) return;
+      const end = opens(input);
+      setTimeout(() => e.defaultPrevented && end?.(), 0);
+    }, true);
+    const { HTMLElement, HTMLInputElement } = win;
+    if (HTMLElement) wrap(HTMLElement.prototype, "click", (native) => function(...args) {
+      if (takesFiles(this) && !this.isConnected) opens(this);
+      return Reflect.apply(native, this, args);
+    });
+    if (HTMLInputElement) wrap(HTMLInputElement.prototype, "showPicker", (native) => function(...args) {
+      const result = Reflect.apply(native, this, args);
+      if (takesFiles(this)) opens(this);
+      return result;
+    });
   }
 
   // src/hydration.ts
@@ -473,7 +502,8 @@ var __spulIdle = (() => {
           };
         },
         answered: goesOn,
-        dropped: () => over(false)
+        dropped: () => over(false),
+        isHeld: () => asked.tell !== void 0
       };
     }
     /**
@@ -535,6 +565,91 @@ var __spulIdle = (() => {
       const { method, url } = command;
       return answers.taken(method, url);
     };
+  }
+
+  // src/whole.ts
+  var SILENCE_MS = 250;
+  var WAIT_MS = 1e3;
+  var Stream = globalThis.ReadableStream;
+  var READERS2 = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
+  function giveWhole(stream, setTimeout, clearTimeout, heard) {
+    const native = Object.getPrototypeOf(stream);
+    const isLocked = () => Reflect.get(native, "locked", stream);
+    const getReader = stream.getReader.bind(stream);
+    let whole;
+    for (const name of READERS2) {
+      const method = Reflect.get(native, name);
+      if (!method) continue;
+      const value = (...args) => {
+        if (!whole && isLocked()) return Reflect.apply(method, stream, args);
+        whole ??= gathered(getReader, setTimeout, clearTimeout, heard);
+        return Reflect.apply(method, whole, args);
+      };
+      Object.defineProperty(stream, name, { value, configurable: true, writable: true });
+    }
+    Object.defineProperty(stream, "locked", {
+      get: () => whole?.locked || !whole && isLocked(),
+      configurable: true
+    });
+  }
+  function gathered(getReader, setTimeout, clearTimeout, heard) {
+    let reader;
+    let asked;
+    const after = (ms) => {
+      let timer;
+      const isOver = new Promise((then) => timer = setTimeout(() => then(true), ms));
+      return { isOver, end: () => clearTimeout(timer) };
+    };
+    const isLater = async (next, waited) => {
+      const silence = after(SILENCE_MS);
+      const failed = next.then(
+        () => false,
+        () => true
+      );
+      const said = await Promise.race([failed, silence.isOver, waited]);
+      silence.end();
+      return said;
+    };
+    return new Stream(
+      {
+        type: "bytes",
+        async pull(controller) {
+          reader ??= getReader();
+          const parts = [];
+          let wait;
+          let isDone = false;
+          for (; ; ) {
+            asked ??= reader.read();
+            if (wait && await isLater(asked, wait.isOver)) break;
+            const { done, value } = await asked;
+            isDone = done;
+            if (done) break;
+            asked = void 0;
+            parts.push(value);
+            heard();
+            wait ??= after(WAIT_MS);
+          }
+          wait?.end();
+          if (parts.length > 0) controller.enqueue(joined(parts));
+          if (!isDone) return;
+          controller.close();
+          controller.byobRequest?.respond(0);
+        },
+        cancel: (why) => (reader ??= getReader()).cancel(why)
+      },
+      // Nothing is read that the page has not asked for.
+      { highWaterMark: 0 }
+    );
+  }
+  function joined(parts) {
+    if (parts.length === 1) return parts[0];
+    const whole = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      whole.set(part, at);
+      at += part.length;
+    }
+    return whole;
   }
 
   // src/workers.ts
@@ -731,6 +846,7 @@ var __spulIdle = (() => {
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
+  var BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
   var ONLY_LOADING = JSON.stringify([LOAD]);
   var TIMER_HORIZON_MS = 5e3;
   var IdleTracker = class {
@@ -752,6 +868,7 @@ var __spulIdle = (() => {
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
     #stayed = [];
+    #ignoring = false;
     /** What was last reported: "idle", the busy reasons, or nothing yet. */
     #last = "idle";
     /**
@@ -812,11 +929,11 @@ var __spulIdle = (() => {
       return this.begin(LOAD);
     }
     /**
-     * Marks the page as on its way to `url`. Call the returned function if
-     * the page hears that this navigation is over.
+     * Marks the page as on its way to `url`, or as waiting for a file from
+     * there. Call the returned function if the page hears that it is over.
      */
-    leaving(url) {
-      const leaving = { url, end: this.begin("navigation") };
+    leaving(url, reason = "navigation") {
+      const leaving = { url, reason, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -827,6 +944,18 @@ var __spulIdle = (() => {
     onStaying(then) {
       this.#stayed.push(then);
     }
+    /**
+     * A file from `url` is complete or given up: ends the first wait for it. A
+     * redirect can have led there, so with none it ends the first for any file.
+     */
+    downloaded(url) {
+      const waits = [...this.#leaving];
+      const wait = waits.find((w) => w.url === url) ?? waits.find((w) => w.reason === DOWNLOAD);
+      this.#stayed.forEach((then) => then(url));
+      if (!wait) return;
+      wait.end();
+      this.#leaving.delete(wait);
+    }
     /** Ends the wait for `url`, or for every URL. */
     staying(url) {
       if (url !== void 0) this.#stayed.forEach((then) => then(url));
@@ -835,6 +964,11 @@ var __spulIdle = (() => {
         leaving.end();
         this.#leaving.delete(leaving);
       }
+    }
+    /** Waits for nothing from now on, whatever is pending. */
+    ignore() {
+      this.#ignoring = true;
+      this.#schedule();
     }
     /** Says something that is no state of the page's. */
     say(message) {
@@ -883,7 +1017,7 @@ var __spulIdle = (() => {
       this.#schedule();
     }
     #reasons() {
-      return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+      return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
     }
     #schedule() {
       if (this.#begun) this.#late = true;
@@ -1415,8 +1549,10 @@ var __spulIdle = (() => {
   var MOVING_MS = 1e3;
   var BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
   var WHEEL_FRAMES = 2;
+  var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
+  var DOWNLOAD = "download";
   function isGecko(win) {
     return win.CSS?.supports?.("-moz-appearance", "none") === true;
   }
@@ -1570,7 +1706,14 @@ var __spulIdle = (() => {
         end();
         if (isChild) tracker.report();
       };
-      if (win.document.readyState !== "complete") {
+      if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+        const shown = () => {
+          loaded();
+          tracker.ignore();
+        };
+        if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+        else shown();
+      } else if (win.document.readyState !== "complete") {
         win.addEventListener("load", loaded, { once: true });
         if (isChild) {
           win.document.addEventListener?.("readystatechange", () => {
@@ -1582,6 +1725,7 @@ var __spulIdle = (() => {
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+    trackDialogs(target, tracker, setTimeout);
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
     const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
@@ -1599,7 +1743,7 @@ var __spulIdle = (() => {
           return fetch.call(win, input, init).then(
             (r) => {
               joinChain();
-              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
+              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing: /* @__PURE__ */ new Set() });
               taking?.answered();
               end();
               return r;
@@ -1783,11 +1927,25 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
-  function trackLeaving(win, tracker, setTimeout) {
+  var BURST = 10;
+  function downloadLimit() {
+    let count = 0;
+    let first = 0;
+    return (at) => {
+      if (count >= BURST) {
+        if (at - first <= 1e3) return true;
+        count = 0;
+      }
+      if (count++ === 0) first = at;
+      return false;
+    };
+  }
+  function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
     let settingOff;
     const leaving = /* @__PURE__ */ new WeakMap();
+    const leftOut = isGecko(win) ? () => false : downloadLimit();
     navigation.addEventListener("navigate", (e) => {
       if (e.destination.sameDocument) {
         if (e.hashChange) settingOff?.();
@@ -1797,10 +1955,20 @@ var __spulIdle = (() => {
         return;
       }
       settingOff?.();
-      if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url);
+      const downloads = typeof e.downloadRequest === "string";
+      if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+      if (downloads && leftOut(e.timeStamp)) {
+        win.console?.warn(
+          `Chrome saves at most ${BURST} files that a page downloads within a second. It left out ${e.destination.url}`
+        );
+        return;
+      }
+      const away = isChild ? "leaving" : "navigation";
+      const over = tracker.leaving(e.destination.url, downloads ? DOWNLOAD : away);
       leaving.set(e, over);
-      e.signal.addEventListener("abort", over);
+      e.signal.addEventListener("abort", () => {
+        if (!downloads || e.defaultPrevented) over();
+      });
     });
     const event = win.NavigateEvent?.prototype;
     const intercept = event?.intercept;
@@ -1861,8 +2029,12 @@ var __spulIdle = (() => {
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
-    if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+    if (!link.hasAttribute?.("href")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
+  }
+  function byFinger(e) {
+    const pointer = e;
+    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
   }
   function installInputs(win, tracker, isChild, later, setTimeout) {
     const capture = { capture: true, passive: true };
@@ -1875,9 +2047,9 @@ var __spulIdle = (() => {
         capture
       );
     }
+    trackLeaving(win, tracker, setTimeout, isChild);
     if (!isChild) {
       trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-      trackLeaving(win, tracker, setTimeout);
     } else {
       const ask = (answered) => tracker.after(ANSWER_CHECKS, () => {
         tracker.report();
@@ -1906,6 +2078,45 @@ var __spulIdle = (() => {
       for (const type of releases) win.addEventListener(type, released, capture);
       return released;
     };
+    let finger;
+    const lift = () => {
+      finger?.end();
+      finger = void 0;
+    };
+    win.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+      },
+      capture
+    );
+    for (const type of ["touchstart", "touchend"]) {
+      win.addEventListener(
+        type,
+        (e) => {
+          const touched = finger;
+          if (!touched) return;
+          setTimeout(() => {
+            if (cancelled(e)) touched.clicks = false;
+            if (type === "touchend" && !touched.clicks && finger === touched) lift();
+          }, 0);
+          if (type === "touchend") {
+            setTimeout(() => {
+              if (finger === touched) lift();
+            }, CLICK_AFTER_TOUCH_MS);
+          }
+        },
+        capture
+      );
+    }
+    win.addEventListener(
+      "click",
+      (e) => {
+        if (e?.isTrusted !== false) lift();
+      },
+      capture
+    );
+    for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
     const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
@@ -2046,7 +2257,8 @@ var __spulIdle = (() => {
   }
   function trackBody(response, answer) {
     if (typeof response !== "object" || response === null) return;
-    const { what, signal, tracker, clock, taking } = answer;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
+    const heard = () => hearing.forEach((hear) => hear());
     for (const name of BODY_READERS) {
       replace(response, name, (read) => (...args) => {
         const end = tracker.begin(`read ${what}`);
@@ -2075,7 +2287,12 @@ var __spulIdle = (() => {
     Object.defineProperty(r, "body", {
       get: () => {
         const now = Reflect.get(Object.getPrototypeOf(r), "body", r);
-        if (now !== stream) trackStream(now, answer);
+        if (now !== stream) {
+          if (now && taking?.isHeld()) {
+            giveWhole(now, setTimeout, clearTimeout, heard);
+          }
+          trackStream(now, answer);
+        }
         return stream = now;
       },
       configurable: true
@@ -2083,7 +2300,7 @@ var __spulIdle = (() => {
   }
   function trackStream(stream, answer) {
     if (typeof stream !== "object" || stream === null) return;
-    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
     const waits = /* @__PURE__ */ new Set();
     let endless = false;
     let cancelled2 = false;
@@ -2100,8 +2317,12 @@ var __spulIdle = (() => {
     };
     const listen = () => {
       clearTimeout(silence);
+      silence = void 0;
       if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
     };
+    hearing.add(() => {
+      if (silence !== void 0) listen();
+    });
     const waited = (asked, whole = false) => {
       if (endless) return asked;
       longest ??= setTimeout(isEndless, STREAM_MS);
@@ -2236,16 +2457,21 @@ var __spulIdle = (() => {
       code.ended(url, loaded);
       return null;
     };
-    registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
+    registerIdleHandlers(probe, tracker, (reason) => {
+      tracker.mark(reason);
+      if (inFrame && !runsTasks) top.postMessage({ spulFrame: [] }, "*");
+    });
     return tracker;
   }
-  function registerIdleHandlers(probe, tracker, marks = () => true) {
+  function registerIdleHandlers(probe, tracker, mark = (reason) => tracker.mark(reason)) {
     probe.handlers["mark"] = (command) => {
-      if (marks()) tracker.mark(command.reason ?? INPUT);
+      mark(command.reason ?? INPUT);
       return null;
     };
     probe.handlers["navigation.ended"] = (command) => {
-      tracker.staying(command.url);
+      const { url, download } = command;
+      if (download) tracker.downloaded(url);
+      else tracker.staying(url);
       return null;
     };
   }

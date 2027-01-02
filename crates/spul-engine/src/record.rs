@@ -19,8 +19,9 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 use spul_timeline::{RunOptions, TimelineWriter};
+use spul_world::redact::Redactor;
 
-use crate::{now_rfc3339, Wired};
+use crate::{now_rfc3339, redact::Redacted, Wired};
 
 /// How long ending the sessions that are still open may take: one that is just
 /// starting is waited for, as its browser cannot be stopped before.
@@ -50,6 +51,7 @@ impl Wired {
     pub async fn record(&self, browsers: impl Into<Browsers>) -> ToolResult<Recording> {
         let runs = Arc::new(Mutex::new(Vec::new()));
         let commit = self.run_options().await.commit;
+        let redactor = Redactor::of(self.world.now()?.as_ref());
         let (store, made) = (self.store.clone(), runs.clone());
         let timelines: Timelines = Arc::new(move || {
             let run = store.create_run(
@@ -60,7 +62,7 @@ impl Wired {
                     ..RunOptions::default()
                 },
             )?;
-            let run: Arc<dyn TimelineWriter> = Arc::new(run);
+            let run: Arc<dyn TimelineWriter> = Arc::new(Redacted::new(run, redactor.clone()));
             lock(&made).push(run.clone());
             Ok(run)
         });
