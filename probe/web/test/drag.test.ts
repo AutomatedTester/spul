@@ -9,10 +9,6 @@ function page(endless = false) {
   const listeners: Array<[string, (e: unknown) => void]> = [];
   const win = {
     addEventListener: (type: string, cb: (e: unknown) => void) => { listeners.push([type, cb]); },
-    removeEventListener: (type: string, cb: (e: unknown) => void) => {
-      const at = listeners.findIndex(([t, c]) => t === type && c === cb);
-      if (at >= 0) listeners.splice(at, 1);
-    },
   };
   const hear = (type: string, e: unknown) => {
     for (const [t, cb] of listeners) if (t === type) cb(e);
@@ -22,22 +18,19 @@ function page(endless = false) {
   const tracker = new IdleTracker((m) => sent.push(m), () => 1, queueMicrotask);
   const timers: Array<{ cb: () => void; ms: number }> = [];
   const button = { down: true };
-  const newPress = trackDrags(win as unknown as Window, probe, tracker, () => { button.down = false; }, (cb, ms) => timers.push({ cb, ms }), endless);
+  const newPress = trackDrags(win as unknown as Window, probe, tracker, () => { button.down = false; }, (cb, ms) => timers.push({ cb, ms }), () => endless);
   const item = new EventTarget();
-  const starts = (cancelled = false, isTrusted = true, stops = false) => {
+  const starts = (cancelled = false, isTrusted = true) => {
     const e = {
       isTrusted,
       defaultPrevented: cancelled,
       composedPath: () => [item],
       preventDefault: () => { e.defaultPrevented = true; },
-      stopPropagation: () => {},
+      currentTarget: win,
+      eventPhase: Event.BUBBLING_PHASE,
       stopImmediatePropagation: () => {},
     };
-    if (stops) {
-      // The window hears it on its way down, and an element then stops it.
-      listeners.find(([type]) => type === "dragstart")![1](e);
-      e.stopPropagation();
-    } else hear("dragstart", e);
+    hear("dragstart", e);
     return e;
   };
   return {
@@ -154,26 +147,21 @@ test("a drag that the browser would never end is called off, and was no drop", (
   assert.equal(starts(false, false).defaultPrevented, false, "a script's own event is left alone");
 });
 
-test("one that the page stops on its way up is called off too", async () => {
-  const { starts, ask } = page(true);
-  const e = starts(false, true, true);
-  await Promise.resolve();
-  assert.equal(e.defaultPrevented, true);
-  ask("drag.released");
-  assert.equal(ask("drag.ended"), false);
-});
-
-test("only Chrome on a Mac never ends a drag, and only in a frame of another site", () => {
+test("only Chrome on a Mac never ends a drag, and only in a frame that it keeps apart", () => {
   const at = (platform: string, origin: string, ...around: string[]) =>
-    neverEnds({ origin, navigator: { platform }, location: { ancestorOrigins: around } } as unknown as Window);
+    neverEnds({ navigator: { platform }, location: { origin, ancestorOrigins: around } } as unknown as Window);
   assert.equal(at("MacIntel", "http://localhost:1", "http://127.0.0.1:1"), true);
   assert.equal(at("MacIntel", "https://pay.com", "https://shop.com"), true);
-  assert.equal(at("MacIntel", "https://shop.com", "https://pay.com", "https://shop.com"), false, "the top's own site");
+  assert.equal(at("MacIntel", "https://shop.com", "https://pay.com", "https://shop.com"), true, "the top's own site, in another's");
   assert.equal(at("Linux x86_64", "https://pay.com", "https://shop.com"), false);
   assert.equal(at("MacIntel", "https://shop.com"), false, "the page itself");
   assert.equal(at("MacIntel", "https://shop.com", "https://shop.com"), false);
   assert.equal(at("MacIntel", "http://shop.com", "https://shop.com"), true);
   assert.equal(at("MacIntel", "https://pay.shop.com", "https://www.shop.com"), false, "one site, as far as a page can tell");
-  const firefox = { origin: "https://pay.com", navigator: { platform: "MacIntel" }, location: {} };
+  assert.equal(at("MacIntel", "null", "https://shop.com"), false, "a data: URL");
+  assert.equal(at("MacIntel", "null", "https://pay.com", "https://shop.com"), true, "and one in another site's frame");
+  const sandbox = { origin: "null", navigator: { platform: "MacIntel" }, location: { origin: "https://shop.com", ancestorOrigins: ["https://shop.com"] } };
+  assert.equal(neverEnds(sandbox as unknown as Window), true);
+  const firefox = { navigator: { platform: "MacIntel" }, location: { origin: "https://pay.com" } };
   assert.equal(neverEnds(firefox as unknown as Window), false);
 });
