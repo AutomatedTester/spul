@@ -182,6 +182,13 @@ impl Gate {
         Ok(Decision::Tape { entry, differs })
     }
 
+    /// The same for the browser's own request for a page's icon. The tape
+    /// does not answer that: it would use up an entry of the page's.
+    pub fn decide_icon(&self, method: &str, url: &str) -> Result<Decision, WorldError> {
+        let decision = self.before_tape(method, url, false)?;
+        Ok(decision.unwrap_or(Decision::Refused))
+    }
+
     /// Whether the tape answers a request, so that its body matters.
     pub fn asks_tape(&self, method: &str, url: &str, loads_page: bool) -> bool {
         matches!(self.before_tape(method, url, loads_page), Ok(None))

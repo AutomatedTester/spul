@@ -2253,11 +2253,9 @@ impl Task {
             self.gate.add_fixture(name, fixture);
         }
         let navigation = loads_page(params);
-        // The browser's own favicon request is no part of the page.
-        let services = self
-            .services
-            .clone()
-            .filter(|_| !offline && !is_browser_favicon(params));
+        // The browser's own request for an icon is no part of the page.
+        let icon = is_browser_favicon(params);
+        let services = self.services.clone().filter(|_| !offline && !icon);
         let from_file = self.gate.serves_file(&method, &url, navigation);
         let faults = services
             .as_ref()
@@ -2295,6 +2293,7 @@ impl Task {
             // Nothing else answers for it.
             Some(_) => Ok(Decision::Open),
             None if by_fault.is_some() => Ok(Decision::Open),
+            None if icon => self.gate.decide_icon(&method, &url),
             None if self.gate.asks_tape(&method, &url, navigation) => {
                 let key = (id.clone(), redirect_count);
                 lock(&self.state).reading.insert(key);
@@ -2305,8 +2304,17 @@ impl Task {
             }
             None => self.gate.decide_sent(&method, &url, navigation, None),
         };
-        let favicon = is_browser_favicon(params)
-            && matches!(decision, Ok(Decision::Refused | Decision::Record));
+        let of_a_service = || {
+            self.services
+                .as_ref()
+                .is_some_and(|s| s.names(&url).is_some())
+        };
+        let unanswered = icon
+            && match &decision {
+                Ok(Decision::Refused | Decision::Record) => true,
+                Ok(Decision::Open) => by_fault.is_none() && of_a_service(),
+                _ => false,
+            };
         let told_by_fault = matches!(by_fault, Some(ByFault::Now(..)));
         let (verdict, command, args) = match decision {
             _ if by_fault.is_some() => match by_fault {
@@ -2323,7 +2331,7 @@ impl Task {
                     onwards(),
                 ),
             },
-            _ if favicon => (
+            _ if unanswered => (
                 Verdict::BrowserFavicon,
                 "network.provideResponse",
                 provide(&id, 404, &[], None),
