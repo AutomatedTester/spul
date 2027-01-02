@@ -84,17 +84,19 @@ export function obstacles({ version, address, repository, ref, changelog, found 
     if (section === undefined) said.push(`CHANGELOG.md has no section "## ${version} (date)". node packaging/src/version.ts ${version} makes it.`);
     else if (!section) said.push(`CHANGELOG.md has nothing under "## ${version}".`);
   }
+  const taken = names.filter((name) => found.get(name)?.[version] !== undefined);
+  if (taken.length) said.push(`npm has ${taken.join(", ")} ${version} already, and a version can't be used twice. Release a new one.`);
   const unknown = names.filter((name) => !found.get(name));
   if (unknown.length) said.push(`npm does not know ${unknown.join(", ")} yet, and takes a new package only from a person: see "The first time" in packaging/README.md.`);
   return said;
 }
 
-/** What npm does not have yet of a release. A run that stopped half-way and is
- * started again has the same files. */
+/** What npm does not have yet of a release. A run whose failed jobs are run
+ * again has the same files. A new run does not: it builds them afresh. */
 export function left(packed: Packed[], found: Map<string, Found>): Packed[] {
   return packed.filter(({ manifest: { name, version }, integrity }) => {
     const there = found.get(name)?.[version];
-    if (there !== undefined && there !== integrity) throw new Error(`npm has another ${name} ${version} already, and a version can't be used twice. Release a new one.`);
+    if (there !== undefined && there !== integrity) throw new Error(`npm has another ${name} ${version} already, and a version can't be used twice. To finish a release that stopped half-way, run the failed jobs of its run again. Otherwise release a new version.`);
     return there === undefined;
   });
 }

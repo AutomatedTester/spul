@@ -98,6 +98,13 @@ jobs:
     steps:
       - *checkout
       - *node
-      - run: node packaging/src/release.ts notes > notes.md
       # A person publishes it once npm has the packages. That makes the tag.
-      - run: gh release view "$TAG" || gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Spul ${TAG#v}" --notes-file notes.md
+      - run: node packaging/src/release.ts notes > notes.md
+      # A draft left by an earlier try is of other code.
+      - run: |
+          args=(--draft --target "$GITHUB_SHA" --title "Spul ${TAG#v}" --notes-file notes.md)
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft || echo none)" in
+            true) gh release edit "$TAG" "${args[@]}" ;;
+            none) gh release create "$TAG" "${args[@]}" ;;
+            *) echo "::error::$TAG is released on GitHub already"; exit 1 ;;
+          esac

@@ -7,7 +7,7 @@
  * `Unreleased` and today's date or the one given. A trial, 0.2.0-rc.1, leaves
  * the changelog as it is.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { released } from "./changelog.ts";
@@ -27,6 +27,11 @@ const changes: [string, (text: string) => string][] = [
   ["Cargo.lock", (text) => inLock(text, version)],
   ...(isTrial(version) ? [] : [["CHANGELOG.md", (text: string) => released(text, version, date)] as [string, (text: string) => string]]),
 ];
+const missing = changes.find(([file]) => !existsSync(join(repo, file)));
+if (missing) {
+  console.error(`There is no ${missing[0]}. It needs "## Unreleased", with what this version brings.`);
+  process.exit(1);
+}
 // All of them before any is written, so that a mistake changes nothing.
 const texts = changes.map(([file, change]) => [file, change(readFileSync(join(repo, file), "utf8"))] as const);
 for (const [file, text] of texts) writeFileSync(join(repo, file), text);

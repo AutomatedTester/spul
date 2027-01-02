@@ -57,12 +57,12 @@ async function stage(from: string): Promise<void> {
     console.log(`npm ${args.join(" ")}`);
     const { status } = spawnSync("npm", args, { cwd: dir, stdio: "inherit", shell: process.platform === "win32" });
     if (status !== 0) {
-      throw new Error(`npm did not take ${manifest.name}. ${sent.length ? `It has ${sent.join(", ")}, which wait for approval: reject them on npmjs.com before you start again.` : "It has none of this release."}`);
+      throw new Error(`npm did not take ${manifest.name}. Look under Staged Packages on npmjs.com for what this run or an earlier one left there of ${version}, and reject that before you run the failed job again.`);
     }
     sent.push(manifest.name);
   }
   if (values.rehearse) return say(`npm would take ${sent.join(", ")} at ${version}. None was sent.`);
-  say(`Waiting for a maintainer on npmjs.com, under Staged Packages:\n\n${sent.map((name) => `- ${name} ${version}`).join("\n")}\n\nApprove \`${main}\` last, since it needs the others.`);
+  say(`Waiting for a maintainer on npmjs.com, under Staged Packages:\n\n${sent.map((name) => `- ${name} ${version}`).join("\n")}\n\nApprove none before all ${names.length} are there, and \`${main}\` last, since it needs the others.`);
 }
 
 const [command] = positionals;

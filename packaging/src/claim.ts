@@ -4,7 +4,8 @@
  *
  *     node packaging/src/claim.ts [--dry-run]
  *
- * It publishes an empty 0.0.0 of each package that npm does not know.
+ * It stops if Spul's repository has moved from the address in the root
+ * Cargo.toml, since npm would trust the old one. It publishes an empty 0.0.0 of each package that npm does not know.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +18,11 @@ import { claims, names } from "./releases.ts";
 
 const { values } = parseArgs({ options: { "dry-run": { type: "boolean", default: false } } });
 const address = addressOf(resolve(import.meta.dirname, "../.."));
+// GitHub sends the old address of a repository on to the new one.
+const answer = await fetch(address.replace("https://github.com/", "https://api.github.com/repos/"));
+if (!answer.ok) throw new Error(`GitHub answered ${answer.status} about ${address}`);
+const { html_url: now } = (await answer.json()) as { html_url: string };
+if (now !== address) throw new Error(`The root Cargo.toml gives the address ${address}, and the repository is at ${now}. Put that right first.`);
 const refused: string[] = [];
 const dir = mkdtempSync(join(tmpdir(), "spul-claim-"));
 try {

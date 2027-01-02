@@ -80,17 +80,23 @@ is 0.2.0-rc.1, which npm calls `next`: nobody gets it without asking for it.
    ```
 
 4. Approve each on npmjs.com, under Staged Packages in your account's settings,
-   with `@spul/test` last. npm asks for your second factor. A package you reject
+   once all six are there, and `@spul/test` last. npm asks for your second factor. A package you reject
    is gone, and the version is still free.
 5. Publish the [draft release](https://github.com/spul-dev/spul/releases) that
    the workflow made from the changelog, which makes the tag. A trial has none.
 
 A version that npm has can't be used again, so a mistake needs a new version.
+When sending stops half-way, reject what is staged, and choose "Re-run failed
+jobs" on the run's page. A new run builds the packages afresh, and npm takes no
+second build of a version it has.
 
 ### The first time
 
 npm lets a workflow send only a package it knows, so a maintainer of the npm
-organisation does this once, on their own machine, with npm 11.15 or newer:
+organisation does this once, on their own machine, with npm 11.15 or newer.
+First make the environment `npm` in the repository's settings on GitHub, and
+let only the branch `trunk` deploy to it: otherwise a changed workflow on any
+branch could send packages to wait for approval. Then:
 
 ```sh
 npm login

@@ -41,7 +41,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: packages-${{ github.ref }}
+  # A release calls this workflow, and does not wait for the nightly run.
+  group: packages-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
