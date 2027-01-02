@@ -30,7 +30,7 @@
 //! disk is the engine's job.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -154,6 +154,13 @@ pub struct Options {
     /// The top-level browsing contexts to gate; `None` gates the whole
     /// session, workers included.
     pub contexts: Option<Vec<String>>,
+    /// The user context whose requests are this gate's, for a browser that
+    /// several sessions share: its tabs, their popups and its workers. Each
+    /// of those sessions needs a gate, as a gate holds every request in the
+    /// browser until the one it belongs to has answered. None of them can
+    /// record: that holds the responses too, which only a recording gate
+    /// lets go on.
+    pub user_context: Option<String>,
 }
 
 /// How one request was answered.
@@ -550,13 +557,33 @@ pub struct Interceptor {
     intercept: Option<String>,
     collector: Option<String>,
     subscriptions: Vec<String>,
-    /// The parameters that let the browser use its cache again.
-    cache: Option<Value>,
+    /// How to let the browser use its cache again.
+    cache: Option<Cache>,
     task: Option<JoinHandle<()>>,
     stop: Option<oneshot::Sender<()>>,
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
     recording: bool,
+}
+
+/// Sets whether the browser keeps what it got.
+const CACHE: &str = "network.setCacheBehavior";
+
+/// The parameters of [`CACHE`] that undo a gate's own.
+#[derive(Debug)]
+enum Cache {
+    /// Of some pages, which are the gate's alone.
+    Pages(Value),
+    /// Of the whole browser, which other gates may share.
+    Browser(Value),
+}
+
+/// The intercepts of every gate in this process. Each holds the requests of
+/// all sessions in its browser, and answers only its own.
+static GATES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn lock_gates() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    GATES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
@@ -625,18 +652,32 @@ impl Interceptor {
         if let Some(services) = &services {
             gate = gate.naming(services.addresses());
         }
+        if options.user_context.is_some() && options.mode == Mode::Record {
+            let why = "a gate that records needs a browser to itself";
+            return Err(ToolError::Internal(why.into()));
+        }
         let bidi = owner.bidi();
         let paused = Paused::default();
         let hearing = paused.clone();
+        let of = options.user_context.clone();
         let events = bidi.events_where(move |event| {
             hearing.hear(event);
-            is_network_event(event)
+            is_network_event(event) && of.as_deref().map_or(true, |of| event.may_be_of(of))
         });
         let scope = |mut params: Value| {
             if let Some(contexts) = &options.contexts {
                 params["contexts"] = json!(contexts);
             }
             params
+        };
+        // The browser can keep bodies for a user context alone, so that none
+        // is kept for a session that never asks for it.
+        let keeping = |mut params: Value| match &options.user_context {
+            Some(of) => {
+                params["userContexts"] = json!([of]);
+                params
+            }
+            None => scope(params),
         };
         // Responses too, in replay as well: a redirect hop the browser never
         // announced shows up only as its response (see `Task::unseen`).
@@ -682,7 +723,7 @@ impl Interceptor {
             let collector = bidi
                 .command(
                     "network.addDataCollector",
-                    scope(json!({
+                    keeping(json!({
                         "dataTypes": ["request"],
                         "maxEncodedDataSize": MAX_RECORDED_BODY,
                     })),
@@ -718,6 +759,7 @@ impl Interceptor {
                 .ok_or_else(|| ToolError::Internal(format!("addIntercept answered {intercept}")))?
                 .to_owned(),
         );
+        lock_gates().extend(me.intercept.clone());
         // What the browser kept from an earlier page it gives the next one
         // without asking the gate, and for only as long as its memory allows:
         // the same test would ask for a stylesheet twice on some runs. Chrome
@@ -725,11 +767,18 @@ impl Interceptor {
         // needs it, which it kept for a few seconds of real time before. In
         // place before any page asked for after this, so no answer is awaited:
         // a browser that refuses still has each such file reported.
-        bidi.send_and_forget(
-            "network.setCacheBehavior",
-            scope(json!({"cacheBehavior": "bypass"})),
-        );
-        me.cache = Some(scope(json!({"cacheBehavior": "default"})));
+        let bypass = json!({"cacheBehavior": "bypass"});
+        let back = json!({"cacheBehavior": "default"});
+        me.cache = Some(match &options.contexts {
+            Some(_) => {
+                bidi.send_and_forget(CACHE, scope(bypass));
+                Cache::Pages(scope(back))
+            }
+            None => {
+                bidi.set(CACHE, bypass);
+                Cache::Browser(back)
+            }
+        });
         let (answers, answered) = mpsc::unbounded_channel();
         let (caught, catches) = mpsc::unbounded_channel();
         me.caught = Some(caught.clone());
@@ -957,7 +1006,8 @@ impl Interceptor {
         self.wait_for_stragglers().await;
         // Barrier: every event sent before this reply is already queued,
         // and the task handles queued events before it ends.
-        if let Some(intercept) = self.intercept.take() {
+        let intercept = self.intercept.take();
+        if let Some(intercept) = &intercept {
             if let Err(e) = bidi
                 .command("network.removeIntercept", json!({"intercept": intercept}))
                 .await
@@ -968,6 +1018,9 @@ impl Interceptor {
         if let (Some(task), Some(stop)) = (self.task.take(), self.stop.take()) {
             let _ = stop.send(());
             let _ = task.await;
+        }
+        if let Some(intercept) = &intercept {
+            lock_gates().remove(intercept);
         }
         self.unread().await;
         for (method, params) in self.cleanup() {
@@ -1155,9 +1208,11 @@ impl Interceptor {
             ));
         }
         if let Some(cache) = self.cache.take() {
-            self.owner
-                .bidi()
-                .send_and_forget("network.setCacheBehavior", cache);
+            let bidi = self.owner.bidi();
+            match cache {
+                Cache::Pages(back) => bidi.send_and_forget(CACHE, back),
+                Cache::Browser(back) => bidi.unset(CACHE, back),
+            }
         }
         let subscriptions = std::mem::take(&mut self.subscriptions);
         if !subscriptions.is_empty() {
@@ -1182,6 +1237,7 @@ impl Drop for Interceptor {
         }
         let mut commands = Vec::new();
         if let Some(intercept) = self.intercept.take() {
+            lock_gates().remove(&intercept);
             commands.push(("network.removeIntercept", json!({"intercept": intercept})));
         }
         commands.extend(self.cleanup());
@@ -2147,11 +2203,12 @@ impl Task {
                 .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(mine)))
     }
 
-    /// Whether another intercept, besides the gate's, holds the request.
+    /// Whether an intercept that is no gate's holds the request.
     fn held_by_another(&self, params: &Value) -> bool {
+        let gates = lock_gates();
         params["intercepts"].as_array().is_some_and(|ids| {
-            ids.iter()
-                .any(|id| id.as_str().is_some() && id.as_str() != self.intercept.as_deref())
+            let mut ids = ids.iter().filter_map(Value::as_str);
+            ids.any(|id| !gates.contains(id))
         })
     }
 

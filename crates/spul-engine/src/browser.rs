@@ -1313,7 +1313,7 @@ impl Browsers {
         let started = Instant::now();
         let run = Redacted::new(store.create_run(&session.run, run)?, redactor.clone());
         let writer = Arc::new(Tracked::new(run, seed));
-        let recorder = Recorder::saving(browser.bidi().events(), writer.clone(), tab.downloads());
+        let recorder = Recorder::of_tab(&tab, writer.clone());
         let running = Mutex::new(None);
         let probes = async {
             if !closed.is_empty() {
@@ -1359,16 +1359,9 @@ impl Browsers {
                     let named = world::for_session(table.as_ref(), tape);
                     world.tapes = named.and_then(|w| w.tapes);
                 }
-                let gate = SessionGate::start(
-                    browser.clone(),
-                    &world,
-                    &self.root,
-                    tape,
-                    mode,
-                    &started_at,
-                    services,
-                )
-                .await?;
+                let gate =
+                    SessionGate::start(&tab, &world, &self.root, tape, mode, &started_at, services)
+                        .await?;
                 if let Some(catcher) = &catcher {
                     gate.catch(catcher);
                 }

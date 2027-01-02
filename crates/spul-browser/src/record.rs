@@ -10,11 +10,10 @@
 //! | `network.fetchError` | network | `{phase: "error", request, redirect_count, method, url, error}` |
 //! | `log.entryAdded` | log | `{level, text, source}`, plus `method` for console entries |
 //!
-//! A recorder that is told where a tab saves its downloads
-//! ([`Recorder::saving`]) also records each on the log stream, once the
-//! browser has the file: `{level: "info", source: "download", text, bytes,
-//! file}`, with the file's name as `text` and `file` the blob that holds it.
-//! It takes the file off the disk. One that failed is `{level: "warn", source:
+//! A recorder of one tab ([`Recorder::of_tab`]) also records each download on
+//! the log stream, once the browser has the file: `{level: "info", source:
+//! "download", text, bytes, file}`, with the file's name as `text` and `file`
+//! the blob that holds it. It takes the file off the disk. One that failed is `{level: "warn", source:
 //! "download", text, error}`.
 //!
 //! A redirect keeps the request id and raises `redirect_count`. `source` is
@@ -27,11 +26,7 @@
 //! Frames are `{blob, media_type: "image/png"}` on the frame stream. Every
 //! event carries the cause set with [`Recorder::set_cause`], if any.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use serde_json::{json, Value};
 use spul_protocol::{
@@ -43,6 +38,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::{
     bidi::{is_browser_favicon, BidiClient, BidiEvent},
+    browser::Tab,
     leaving::{download_of, DOWNLOAD_BEGAN, DOWNLOAD_ENDED},
 };
 
@@ -85,10 +81,53 @@ enum Op {
     Stop(oneshot::Sender<Option<ToolError>>),
 }
 
+/// The browser events a recorder hears.
+enum Events {
+    /// All of them. It misses some if it is slow.
+    All(broadcast::Receiver<BidiEvent>),
+    /// Those of one tab's user context. It misses none.
+    Own(mpsc::UnboundedReceiver<BidiEvent>),
+}
+
+/// What came of asking [`Events`] for the next.
+enum Next {
+    Event(BidiEvent),
+    Missed(u64),
+    /// There is none, or will be none any more.
+    Nothing,
+}
+
+impl Events {
+    async fn next(&mut self) -> Next {
+        use broadcast::error::RecvError;
+        match self {
+            Events::All(events) => match events.recv().await {
+                Ok(event) => Next::Event(event),
+                Err(RecvError::Lagged(n)) => Next::Missed(n),
+                Err(RecvError::Closed) => Next::Nothing,
+            },
+            Events::Own(events) => events.recv().await.map_or(Next::Nothing, Next::Event),
+        }
+    }
+
+    /// The next of those that are here already.
+    fn received(&mut self) -> Next {
+        use broadcast::error::TryRecvError;
+        match self {
+            Events::All(events) => match events.try_recv() {
+                Ok(event) => Next::Event(event),
+                Err(TryRecvError::Lagged(n)) => Next::Missed(n),
+                Err(_) => Next::Nothing,
+            },
+            Events::Own(events) => events.try_recv().map_or(Next::Nothing, Next::Event),
+        }
+    }
+}
+
 /// The recorder's task state.
 struct Task {
     writer: Arc<dyn TimelineWriter>,
-    events: broadcast::Receiver<BidiEvent>,
+    events: Events,
     cause: Option<String>,
     failure: Option<ToolError>,
     leaves_out: fn(&Value) -> bool,
@@ -189,10 +228,10 @@ impl Task {
     /// Records every event already received.
     fn catch_up(&mut self) {
         loop {
-            match self.events.try_recv() {
-                Ok(event) => self.record(&event),
-                Err(broadcast::error::TryRecvError::Lagged(n)) => self.missed(n),
-                Err(_) => break,
+            match self.events.received() {
+                Next::Event(event) => self.record(&event),
+                Next::Missed(n) => self.missed(n),
+                Next::Nothing => break,
             }
         }
     }
@@ -235,10 +274,10 @@ impl Task {
                         None => return,
                     }
                 }
-                received = self.events.recv(), if events_open => match received {
-                    Ok(event) => self.record(&event),
-                    Err(broadcast::error::RecvError::Lagged(n)) => self.missed(n),
-                    Err(broadcast::error::RecvError::Closed) => events_open = false,
+                next = self.events.next(), if events_open => match next {
+                    Next::Event(event) => self.record(&event),
+                    Next::Missed(n) => self.missed(n),
+                    Next::Nothing => events_open = false,
                 },
             }
         }
@@ -266,21 +305,21 @@ impl Recorder {
     /// Starts recording from `events`. Take the receiver before asking the
     /// remote end to send events, so none are missed.
     pub fn start(events: broadcast::Receiver<BidiEvent>, writer: Arc<dyn TimelineWriter>) -> Self {
-        Self::start_with(events, writer, None)
+        Self::start_with(Events::All(events), writer, None)
     }
 
-    /// The same, and keeps the files saved in `downloads`, which is
-    /// [`Tab::downloads`](crate::browser::Tab::downloads).
-    pub fn saving(
-        events: broadcast::Receiver<BidiEvent>,
-        writer: Arc<dyn TimelineWriter>,
-        downloads: &Path,
-    ) -> Self {
-        Self::start_with(events, writer, Some(downloads.to_owned()))
+    /// Records what the pages of `tab` do, their popups and workers
+    /// included, and nothing of another tab in its browser. It keeps the
+    /// files that [`Tab::downloads`] gets. Start it before [`Tab::record`].
+    pub fn of_tab(tab: &Tab, writer: Arc<dyn TimelineWriter>) -> Self {
+        let own = tab.user_context().to_owned();
+        let events = tab.bidi().events_where(move |event| event.may_be_of(&own));
+        let downloads = tab.downloads().to_owned();
+        Self::start_with(Events::Own(events), writer, Some(downloads))
     }
 
     fn start_with(
-        events: broadcast::Receiver<BidiEvent>,
+        events: Events,
         writer: Arc<dyn TimelineWriter>,
         downloads: Option<PathBuf>,
     ) -> Self {

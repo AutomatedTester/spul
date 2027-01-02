@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use spul_browser::browser::Browser;
+use spul_browser::browser::{BrowserKind, Tab};
 use spul_build::{
     components::{self, Components},
     npm::Npm,
@@ -279,14 +279,24 @@ pub(crate) struct Finished {
     pub relies_on: Vec<String>,
 }
 
+/// Whether a session with a gate can have a browser of this kind together with
+/// others. Firefox stops the pages of every tab but one, and a gate that
+/// records holds the responses of every session.
+pub(crate) fn shares(kind: BrowserKind, mode: Mode) -> bool {
+    match kind {
+        BrowserKind::Chrome | BrowserKind::Edge => mode == Mode::Replay,
+        BrowserKind::Firefox => false,
+    }
+}
+
 impl SessionGate {
-    /// Starts gating `browser` with `world`, the session's world after its
+    /// Starts gating what `tab` and its popups ask for with `world`, the session's world after its
     /// test's overrides. `test` is the session's test, which finds its
     /// tape; `started_at` is when the session started, for a recorded
     /// tape's `recorded_at`. `services` is the slice it runs in front of,
     /// which records the tape in its place.
     pub(crate) async fn start(
-        browser: Arc<Browser>,
+        tab: &Tab,
         world: &World,
         root: &Path,
         test: Option<&str>,
@@ -314,7 +324,9 @@ impl SessionGate {
             tape_path,
             root: root.to_path_buf(),
             contexts: None,
+            user_context: shares(tab.browser().kind(), mode).then(|| tab.user_context().to_owned()),
         };
+        let browser = tab.browser().clone();
         let interceptor = match services {
             Some(services) => Interceptor::before(browser, options, services).await?,
             None => Interceptor::start(browser, options).await?,

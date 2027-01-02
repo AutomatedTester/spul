@@ -52,6 +52,20 @@ pub struct BidiEvent {
     pub params: Value,
 }
 
+impl BidiEvent {
+    /// The user context it is about, if it names one: a request's, a page's
+    /// or a script's.
+    pub fn user_context(&self) -> Option<&str> {
+        let of = [&self.params, &self.params["source"]];
+        of.iter().find_map(|of| of["userContext"].as_str())
+    }
+
+    /// Whether it may be about `user_context`: it is about no other.
+    pub fn may_be_of(&self, user_context: &str) -> bool {
+        self.user_context().map_or(true, |of| of == user_context)
+    }
+}
+
 /// Whether a network event is of the browser's own request for a page's icon,
 /// which it makes when it likes: one for `/favicon.ico` that no element, script
 /// or navigation started, or Chrome's for the icon that the page names.
@@ -155,6 +169,8 @@ pub struct BidiClient {
     events: broadcast::Sender<BidiEvent>,
     taps: Arc<Mutex<Vec<Tap>>>,
     corrections: Arc<Corrections>,
+    /// How many want each setting of the whole browser now.
+    settings: Mutex<HashMap<&'static str, usize>>,
     reader: JoinHandle<()>,
     closed: Arc<watch::Sender<bool>>,
     /// How long [`BidiClient::command`] waits for an answer.
@@ -318,6 +334,7 @@ impl BidiClient {
             events,
             taps,
             corrections,
+            settings: Mutex::default(),
             reader,
             closed,
             ceiling: COMMAND_CEILING,
@@ -466,6 +483,34 @@ impl BidiClient {
         let _in_turn = self.corrections.lock();
         for event in make() {
             tell(event, &self.events, &self.taps);
+        }
+    }
+
+    /// Has the browser do what the command `method` says with `on`, for as
+    /// long as anyone wants it: the setting is the whole browser's, which
+    /// several may share. Each call needs one of [`BidiClient::unset`].
+    /// Neither waits for an answer.
+    pub fn set(&self, method: &'static str, on: Value) {
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = settings.entry(method).or_default();
+        *wanted += 1;
+        // Sent in the lock, so that the browser hears them in turn.
+        if *wanted == 1 {
+            self.send_and_forget(method, on);
+        }
+    }
+
+    /// Says that one who called [`BidiClient::set`] wants it no more. The
+    /// last has the browser go back to `off`.
+    pub fn unset(&self, method: &'static str, off: Value) {
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(wanted) = settings.get_mut(method) else {
+            return;
+        };
+        *wanted -= 1;
+        if *wanted == 0 {
+            settings.remove(method);
+            self.send_and_forget(method, off);
         }
     }
 

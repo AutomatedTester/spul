@@ -156,6 +156,7 @@ async fn behind_with(
         tape_path: None,
         root: PathBuf::from("."),
         contexts: None,
+        user_context: None,
     };
     let interceptor = Interceptor::before(browser.clone(), options, gate.clone())
         .await

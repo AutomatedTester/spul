@@ -572,6 +572,7 @@ async fn replay_one<B: HasBidi>(
         tape_path: None,
         root: std::path::PathBuf::from("."),
         contexts: Some(vec![context.to_owned()]),
+        user_context: None,
     };
     let gate = Interceptor::start(owner.clone(), options).await?;
     let opened = owner

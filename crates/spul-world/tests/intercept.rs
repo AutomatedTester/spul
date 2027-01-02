@@ -163,6 +163,7 @@ fn options(world: World, mode: Mode, tape: Option<Tape>) -> Options {
         tape_path: Some("e2e/tapes/suite/a/t.json".into()),
         root: std::env::temp_dir(),
         contexts: None,
+        user_context: None,
     }
 }
 

@@ -66,6 +66,7 @@ async fn shop(root: &Path, response: Value) -> Option<Shop> {
         tape_path: Some("tapes/t.json".into()),
         root: root.to_path_buf(),
         contexts: None,
+        user_context: None,
     };
     let interceptor = Interceptor::start(browser.clone(), options).await.unwrap();
     Some(Shop {

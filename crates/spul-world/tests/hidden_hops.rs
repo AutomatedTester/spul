@@ -175,6 +175,7 @@ fn options(world: World) -> Options {
         tape_path: None,
         root: std::env::temp_dir(),
         contexts: None,
+        user_context: None,
     }
 }
 
