@@ -18,6 +18,7 @@ response = { dir = "web/dist" }
 
 /// A test that passes while the built page says `ok`.
 const TEST: &str = r#"
+// As if: import "@spul/test";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 test("the page", () => {
@@ -52,7 +53,6 @@ fn repo(files: &[(&str, &str)]) -> TempDir {
             "e2e/package.json",
             &manifest("e2e", "\"test\": \"node --test\""),
         ),
-        ("e2e/spul.mjs", "export { expect } from '@spul/test';"),
         ("e2e/page.test.mjs", TEST),
     ]
     .iter()
@@ -163,6 +163,11 @@ fn only_tests_that_use_spul_run_in_the_world() {
     let dir = repo(&[
         ("packages/unit/package.json", &unit),
         ("packages/unit/a.test.js", "import 'node:test';"),
+        // On a package that only its own tests use Spul in.
+        (
+            "packages/leans/package.json",
+            r#"{ "name": "leans", "scripts": { "test": "x" }, "dependencies": { "declares": "*", "e2e": "*" } }"#,
+        ),
         ("packages/helper/package.json", r#"{ "name": "helper" }"#),
         ("packages/helper/index.js", "import '@spul/test';"),
         ("packages/helped/package.json", helped),
@@ -189,6 +194,9 @@ fn only_tests_that_use_spul_run_in_the_world() {
         moved(dir.path(), "web/src/index.html", &all),
         ["npm:helped", "npm:declares", "npm:beside", "npm:e2e"]
     );
+    let graph = Driver::for_repo(dir.path()).graph().unwrap();
+    let leans = graph.node("npm:leans").unwrap();
+    assert!(!leans.deps.contains(&"world:table".into()), "{leans:?}");
 }
 
 #[test]
@@ -230,4 +238,163 @@ fn apps_and_libraries_with_tests_of_their_own_stay_apart() {
     let order: Vec<&str> = graph.nodes().map(|n| n.id.as_str()).collect();
     let at = |id: &str| order.iter().position(|o| *o == id).unwrap();
     assert!(at("npm:ui") < at("npm:web"), "{order:?}");
+}
+
+/// A package with a `build` like the page's, whose tests open the page at
+/// `opens`, built in another package.
+fn opener(name: &str, opens: &str, needs: &str) -> [(String, String); 3] {
+    let manifest = format!(
+        r#"{{ "name": "{name}", "scripts": {{ "build": "{BUILD}", "test": "node --test" }}, "dependencies": {{ {needs} }} }}"#
+    );
+    let dir = format!("packages/{name}");
+    [
+        (format!("{dir}/package.json"), manifest),
+        (format!("{dir}/src/index.html"), "ok".into()),
+        (
+            format!("{dir}/page.test.mjs"),
+            TEST.replace("../web/dist", opens),
+        ),
+    ]
+}
+
+fn with<'f>(more: &'f [(String, String)], files: &[(&'f str, &'f str)]) -> TempDir {
+    let more = more.iter().map(|(path, text)| (&**path, &**text));
+    repo(&files.iter().copied().chain(more).collect::<Vec<_>>())
+}
+
+fn run(root: &Path, filter: Option<&str>) -> Report {
+    let params = TestRunParams {
+        selection: Selection::Affected,
+        filter: filter.map(Into::into),
+        max_bytes: None,
+    };
+    Driver::for_repo(root).test(&params).unwrap()
+}
+
+/// Where an edge would make a cycle, what the tests open is still built.
+#[test]
+fn apps_that_open_each_other_are_both_built_first() {
+    let fixtures = ["one", "two"].map(|name| {
+        format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = \"http://{name}/*\" }}\n\
+             response = {{ dir = \"packages/{name}/dist\" }}\n"
+        )
+    });
+    let apps = [
+        opener("one", "../two/dist", ""),
+        opener("two", "../one/dist", ""),
+    ]
+    .concat();
+    let dir = with(
+        &apps,
+        &[("spul.toml", &fixtures.concat()), ("e2e/page.test.mjs", "")],
+    );
+    let root = dir.path();
+    let report = run(root, None);
+    assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
+    for (broken, fails) in [("two", "one::the page"), ("one", "two::the page")] {
+        let page = format!("packages/{broken}/src/index.html");
+        write(root, &page, "wrong");
+        let report = run(root, None);
+        let failed = |i: &&spul_protocol::protocol::RunItem| i.outcome == ItemOutcome::Fail;
+        let failed: Vec<&str> = report
+            .items
+            .iter()
+            .filter(failed)
+            .map(|i| &*i.name)
+            .collect();
+        assert_eq!(failed, [fails], "{report:?}");
+        write(root, &page, "ok");
+        assert_eq!(run(root, None).outcome, Outcome::Pass);
+    }
+}
+
+fn service(start: &str, runtime: &str) -> String {
+    format!(
+        "[services.api]\nstart = {start}\ndir = \"packages/api\"\nruntime = \"{runtime}\"\n\
+         port = 4001\n[slices.api]\nservices = [\"api\"]\n[world]\nslice = \"api\"\n"
+    )
+}
+
+#[test]
+fn a_server_runs_on_what_its_libraries_build_now() {
+    let toml = service(r#"["node", "main.js"]"#, "node");
+    let api = r#"{ "name": "api", "dependencies": { "web": "*" } }"#;
+    let dir = repo(&[
+        ("spul.toml", &toml),
+        ("packages/api/package.json", api),
+        ("packages/api/main.js", "import 'web';"),
+    ]);
+    let root = dir.path();
+    assert_eq!(run(root, Some("npm:e2e")).outcome, Outcome::Pass);
+    write(root, "web/src/index.html", "wrong");
+    assert_eq!(run(root, Some("npm:e2e")).outcome, Outcome::Fail);
+}
+
+#[test]
+fn a_server_that_depends_on_the_tests_is_built_first() {
+    let web = format!(
+        r#"{{ "name": "web", "scripts": {{ "build": "{BUILD}" }}, "devDependencies": {{ "e2e": "*" }} }}"#
+    );
+    let toml = service(r#"["node", "dist/main.js"]"#, "node").replace("packages/api", "web");
+    let dir = repo(&[("spul.toml", &toml), ("web/package.json", &web)]);
+    let root = dir.path();
+    assert_eq!(run(root, None).outcome, Outcome::Pass);
+    write(root, "web/src/index.html", "wrong");
+    assert_eq!(run(root, None).outcome, Outcome::Fail);
+    // So do the callers that build for themselves.
+    let driver = Driver::for_repo(root);
+    let between = driver.built_between(&["web/src/index.html".into()]);
+    assert_eq!(between.unwrap(), ["npm:e2e", "npm:web"]);
+    let params = spul_protocol::protocol::BuildRunParams {
+        filter: Some("npm:e2e".into()),
+        ..Default::default()
+    };
+    let built = driver.build(&params).unwrap();
+    assert!(built.items.iter().any(|i| i.name == "npm:web"), "{built:?}");
+}
+
+/// Only what tests can open is built for them.
+#[test]
+fn a_build_that_no_test_opens_does_not_run() {
+    let broken = r#"{ "name": "broken", "scripts": { "build": "exit 1" } }"#;
+    let unit = r#"{ "name": "unit", "scripts": { "test": "node --test" }, "dependencies": { "broken": "*" } }"#;
+    let none = r#"{ "name": "none", "dependencies": { "broken": "*" } }"#;
+    let dir = repo(&[
+        ("packages/broken/package.json", broken),
+        ("packages/unit/package.json", unit),
+        (
+            "packages/unit/a.test.js",
+            "require('node:test')('a', () => {});",
+        ),
+        ("packages/none/package.json", none),
+    ]);
+    let report = run(dir.path(), None);
+    assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
+
+    // A development server takes its sources, and one in Python has nothing
+    // to do with the package.json of a directory above.
+    let ui = TEST.replace("../web/dist", "../web/src");
+    let fails = r#"{ "name": "api", "scripts": { "build": "exit 1" } }"#;
+    let root = r#"{ "private": true, "workspaces": ["e2e", "packages/*"], "scripts": { "build": "exit 1" } }"#;
+    let next = service(r#"["node", "next", "dev"]"#, "node");
+    let python = service(r#"["python", "app.py"]"#, "python");
+    for files in [
+        [
+            ("spul.toml", &*next),
+            ("packages/api/package.json", fails),
+            ("e2e/page.test.mjs", &ui),
+        ],
+        [
+            ("spul.toml", &*python),
+            ("package.json", root),
+            ("packages/api/app.py", ""),
+        ]
+        .map(|file| file),
+    ] {
+        let dir = repo(&files);
+        write(dir.path(), "e2e/page.test.mjs", &ui);
+        let report = run(dir.path(), Some("npm:e2e"));
+        assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
+    }
 }
