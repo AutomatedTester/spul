@@ -172,6 +172,8 @@ class FakeDaemon
     Process.kill(:KILL, @process.pid) if @process.alive?
     @stdin.close
     @stdout.close
+    # Windows deletes no file that it still has open.
+    @process.join(10)
   rescue Errno::ESRCH
     nil
   end
