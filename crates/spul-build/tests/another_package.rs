@@ -483,6 +483,8 @@ fn a_library_is_not_built_for_a_package_without_tests() {
     let report = run(dir.path(), None);
     assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
     assert!(!dir.path().join("packages/lib/dist").exists());
+}
+
 /// One project that cannot be installed says nothing of the others.
 #[test]
 fn a_project_that_cannot_be_installed_leaves_the_others_to_build() {
@@ -508,4 +510,62 @@ fn a_project_that_cannot_be_installed_leaves_the_others_to_build() {
         "{report:?}"
     );
     assert_eq!(of("npm:web").outcome, ItemOutcome::Pass, "{report:?}");
+}
+
+/// A library whose own tests use the package that depends on it.
+#[test]
+fn packages_that_need_each_other_are_built_before_their_tests() {
+    for test in ["", r#", "test": "node --test""#] {
+        let lib = format!(
+            r#"{{ "name": "lib", "scripts": {{ "build": "{BUILD}"{test} }}, "devDependencies": {{ "app": "*" }} }}"#
+        );
+        let dir = library(&[("packages/lib/package.json", &lib)]);
+        let root = dir.path();
+        assert_eq!(run(root, None).outcome, Outcome::Pass);
+        write(root, LIB, "wrong");
+        let report = run(root, None);
+        assert!(
+            outcomes(&report).contains(&("app::the page", ItemOutcome::Fail)),
+            "{report:?}"
+        );
+        write(root, LIB, "ok, no build");
+        for _ in 0..2 {
+            let report = run(root, None);
+            assert!(
+                outcomes(&report).contains(&("npm:lib", ItemOutcome::Fail)),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+/// Its tests passed when it last built, and it is as it was then. What its
+/// build needs is gone.
+#[test]
+fn a_library_that_builds_no_more_is_said_though_its_tests_passed() {
+    let build = BUILD
+        .replace("no build", "ok")
+        .replace("if (", "if (!fs.existsSync('../../key') && ");
+    let lib = manifest(
+        "lib",
+        &format!("\"build\": \"{build}\", \"test\": \"node -e 0\""),
+    );
+    let dir = library(&[("packages/lib/package.json", &lib), ("key", "")]);
+    let root = dir.path();
+    assert_eq!(run(root, None).outcome, Outcome::Pass);
+    fs::remove_file(root.join("key")).unwrap();
+    fs::remove_dir_all(root.join("packages/lib/dist")).unwrap();
+    write(root, "packages/app/more.js", "");
+    let report = run(root, None);
+    assert!(
+        outcomes(&report).contains(&("npm:lib", ItemOutcome::Fail)),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_mistake_in_the_world_does_not_stop_unit_tests() {
+    let toml = "[world]\nslice = \"nope\"\n";
+    let dir = library(&[("spul.toml", toml)]);
+    assert_eq!(run(dir.path(), Some("npm:app")).outcome, Outcome::Pass);
 }
