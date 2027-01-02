@@ -72,6 +72,9 @@ enum Command {
     },
     /// Serve the live view of this repo's runs, including runs still going.
     View {
+        /// A run to open, by its id, such as r-1a2c2c2653ap7889-4. The
+        /// address printed opens it.
+        run: Option<String>,
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:7778")]
         listen: SocketAddr,
@@ -459,24 +462,45 @@ fn here_root() -> std::path::PathBuf {
     repo_root(&here).to_path_buf()
 }
 
-/// Binds the live view for the repo at `root` and says where it is. The
-/// returned future serves it.
+/// Binds the live view for the repo at `root` and says where it is, or
+/// where it shows `run`. The returned future serves it.
 async fn start_view(
     listen: SocketAddr,
     root: &std::path::Path,
     assets: Option<std::path::PathBuf>,
+    run: Option<&str>,
 ) -> Result<impl std::future::Future<Output = std::io::Result<()>>, u8> {
+    let timelines = root.join("target").join("spul").join("timelines");
+    if let Some(run) = run.filter(|run| !has_run(&timelines, run)) {
+        eprintln!("spul: no run {run} in {}", timelines.display());
+        return Err(TOOL_ERROR);
+    }
+    let fragment = run.map_or_else(String::new, |run| format!("#run={run}"));
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| {
         eprintln!("spul: cannot listen on {listen}: {e}");
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            let url = spul_engine::view::url(listen);
+            eprintln!("spul: if this project's live view is open there, see {url}{fragment}");
+        }
         TOOL_ERROR
     })?;
     let addr = listener
         .local_addr()
         .expect("bound listener has an address");
-    println!("spul live view on {}", spul_engine::view::url(addr));
-    let timelines = root.join("target").join("spul").join("timelines");
+    println!(
+        "spul live view on {}{fragment}",
+        spul_engine::view::url(addr)
+    );
     let assets = assets.unwrap_or_else(|| liveview_assets(root));
     Ok(spul_engine::view::serve(listener, timelines, assets))
+}
+
+/// Whether the timelines have a run of this id. An id is a plain name, so
+/// it goes into a path and an address as it is.
+fn has_run(timelines: &std::path::Path, id: &str) -> bool {
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && timelines.join("runs").join(id).join("run.json").is_file()
 }
 
 /// The built live view: `SPUL_LIVEVIEW_DIR`, or else where Spul's own files
@@ -594,7 +618,7 @@ async fn main() -> ExitCode {
             Ok(daemon) => {
                 if let Some(addr) = view {
                     let root = here_root();
-                    match start_view(addr, &root, None).await {
+                    match start_view(addr, &root, None, None).await {
                         Ok(serving) => drop(tokio::spawn(async move {
                             if let Err(e) = serving.await {
                                 eprintln!("spul: the live view stopped: {e}");
@@ -620,7 +644,11 @@ async fn main() -> ExitCode {
             }
             Err(failure) => not_started(failure),
         },
-        Command::View { listen, assets } => match start_view(listen, &here_root(), assets).await {
+        Command::View {
+            run,
+            listen,
+            assets,
+        } => match start_view(listen, &here_root(), assets, run.as_deref()).await {
             Ok(serving) => match serving.await {
                 Ok(()) => 0,
                 Err(e) => {
