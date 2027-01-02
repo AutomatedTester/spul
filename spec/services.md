@@ -510,7 +510,10 @@ In a gated world:
   something else in its tunnel (gRPC, for one) or says nothing for five
   seconds, as a mail client that waits to be greeted does, never sends a
   request that Spul can read. That is recorded as a connection the probe refuses is
-  (below), so the test fails even when the app hides the error.
+  (below), so the test fails even when the app hides the error. At ports 80 and
+  443 the client always speaks first, so one that is silent there is slow, and
+  has twenty seconds. Time in which the whole machine stands still does not
+  count.
 - `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1` are set where
   they are not, so tools do not ask for news of themselves in a test.
 
