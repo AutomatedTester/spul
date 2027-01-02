@@ -24,6 +24,8 @@ interface Carried {
   ended: boolean;
   /** Whether that was while the button was still down, as Chrome does in a frame of another site. */
   cut: boolean;
+  /** Whether the page scrolled meanwhile, as browsers have it do near its edge. */
+  scrolled: boolean;
 }
 
 /**
@@ -56,7 +58,7 @@ export function trackDrags(
     "dragstart",
     (e) => {
       if (!e.isTrusted) return;
-      const now: Carried = { start: e, dropped: false, ended: false, cut: false };
+      const now: Carried = { start: e, dropped: false, ended: false, cut: false, scrolled: false };
       carried = now;
       const ended = () => {
         now.ended = true;
@@ -67,6 +69,7 @@ export function trackDrags(
     },
     { capture: true },
   );
+  win.addEventListener("scroll", () => { if (carried) carried.scrolled = true; }, { capture: true });
   win.addEventListener(
     "drop",
     (e) => {
@@ -93,7 +96,9 @@ export function trackDrags(
     return null;
   };
   probe.handlers["drag.ended"] = () => {
-    const ended = !carried?.cut && (!carries() || carried?.dropped === true);
+    // Without a drop, where to drop it may have gone from under the mouse.
+    const missed = carried?.scrolled && !carried.dropped && !carried.start.defaultPrevented;
+    const ended = !carried?.cut && !missed && (!carries() || carried?.dropped === true);
     carried = undefined;
     return ended;
   };

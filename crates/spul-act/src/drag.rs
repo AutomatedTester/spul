@@ -164,7 +164,8 @@ pub(crate) async fn drag(
             ErrorKind::ToolError,
             format!(
                 "{} \"{}\" was not dropped: the browser drags it by itself, as something \
-                 draggable or selected, and did not drop it as the button was released. For a \
+                 draggable or selected, and did not drop it as the button was released. It may \
+                 have scrolled the page by itself, as it does while a drag is near the edge. For a \
                  tool that drives it, Firefox never does \
                  (https://bugzilla.mozilla.org/show_bug.cgi?id=1515879), and Chrome does not in a \
                  frame of another site",
