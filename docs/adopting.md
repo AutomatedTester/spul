@@ -85,6 +85,10 @@ so a page that shows only "23041" differs from one run to the next.
 How many files run at once is up to your test runner. To have them run one by one,
 add `--test-concurrency=1` to `node --test` in your `test` script.
 
+In Firefox each test starts a browser of its own, which took about 550 MB for each
+test at once when we measured it with a small app. Run no more files at once than the
+machine has cores: on 4 cores, eight took longer than four, and longer than one.
+
 ## Service addresses come from the environment
 
 **A rule of rung 5:** the app and its tests read the address of each service
