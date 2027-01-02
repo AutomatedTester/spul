@@ -20,6 +20,7 @@
 pub mod authority;
 mod built;
 pub mod catcher;
+pub mod cookies;
 pub mod device;
 pub mod drift;
 pub mod faults;

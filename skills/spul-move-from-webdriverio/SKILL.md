@@ -101,7 +101,7 @@ gave a text gives the element, and one that picked by place takes a name. Leave 
 nothing but wait. Node.js runs the file as it is, without `tsconfig.json`: write fields out, not
 `constructor(private root: string)`; end imports in `.ts`; import types with `type`; make an
 `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports` in `package.json`.
-If a run says only that a file failed, it did not load: `node <file>` says why.
+A result with the name of a file is one that did not load, and says why.
 
 ## Commands
 

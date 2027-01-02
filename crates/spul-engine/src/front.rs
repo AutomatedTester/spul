@@ -354,6 +354,12 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    fn button_down(&self) -> bool {
+        self.page.button_down()
+    }
+    fn drags_out_to(&self, to: (f64, f64)) -> bool {
+        self.page.drags_out_to(to)
+    }
     async fn language(&self) -> ToolResult<Option<String>> {
         self.page.language().await
     }

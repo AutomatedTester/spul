@@ -201,6 +201,28 @@ fn a_line_says_which_key_was_pressed() {
 }
 
 #[test]
+fn a_line_says_where_something_was_dragged() {
+    let (r, b) = pair();
+    let mut a = Log::new("r9", 0);
+    a.action("Save");
+    let mut z = Log::new("r7", 0);
+    z.action("Save").push(
+        Stream::Action,
+        json!({"intent": "drag", "role": "listitem", "name": "Write",
+            "to": {"role": "list", "name": "Done"}}),
+    );
+    let (x, y) = sides(&r, &a, &b, &z);
+    let first = compare(x, y).first.expect("a divergence");
+    assert!(
+        first
+            .line
+            .ends_with("drag listitem \"Write\" to list \"Done\""),
+        "{}",
+        first.line
+    );
+}
+
+#[test]
 fn an_event_only_the_baseline_has_is_missing() {
     let (r, b) = pair();
     let mut a = Log::new("r9", 0);
