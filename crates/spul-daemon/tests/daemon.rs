@@ -18,7 +18,8 @@ use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppOpenParams, AppOpenResult, AssertHistoryParams,
         AssertResult, AssertStateParams, Bounds, BuildRunParams, Error, ErrorKind, ItemOutcome,
-        Method, Node, Outcome, Response, RunItem, TestRunParams, TimelineQueryParams, TreeDiff,
+        Method, Node, Outcome, Response, RunItem, SessionSnapshot, TestRunParams,
+        TimelineQueryParams, TreeDiff,
     },
     timeline::{Event, Stream},
     tool::ToolError,
@@ -853,6 +854,50 @@ async fn calls_on_different_sessions_run_side_by_side() {
         assert!(matches!(recv(&mut socket).await, Response::Ok(_)));
     }
     assert_eq!(fake.most_acting.load(Ordering::SeqCst), 2);
+}
+
+/// An engine whose sessions start once it is told to.
+struct Slow {
+    asked: tokio::sync::Notify,
+    go: tokio::sync::Notify,
+    ended: tokio::sync::Notify,
+}
+
+struct SharedSlow(Arc<Slow>);
+
+#[async_trait]
+impl Engine for SharedSlow {
+    async fn session_started(&self, _: &Session) -> EngineResult<Option<SessionSnapshot>> {
+        self.0.asked.notify_one();
+        self.0.go.notified().await;
+        Ok(None)
+    }
+    async fn session_ended(&self, _: &Session) -> EngineResult<()> {
+        self.0.ended.notify_one();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_session_whose_caller_left_before_it_started_is_ended() {
+    let slow = Arc::new(Slow {
+        asked: Default::default(),
+        go: Default::default(),
+        ended: Default::default(),
+    });
+    let daemon = Arc::new(Daemon::new(SharedSlow(slow.clone())));
+    let call = {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { daemon.call(Method::SessionNew, json!({})).await })
+    };
+    slow.asked.notified().await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    slow.go.notify_one();
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, slow.ended.notified())
+        .await
+        .expect("nobody knows the session, so the daemon ends it");
 }
 
 /// Lets a test keep a handle on the fake after the daemon owns it.
