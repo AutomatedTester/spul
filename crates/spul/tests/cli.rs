@@ -261,6 +261,8 @@ fn a_method_command_has_help_from_the_schema() {
 fn the_top_level_help_lists_every_method_command() {
     let out = spul().arg("--help").output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
+    // Apps on a phone cannot be tested yet.
+    assert!(said.starts_with("Build and test web apps\n"), "{said}");
     for command in [
         "session new",
         "timeline diverge",
