@@ -91,10 +91,14 @@ async fn replay(world: World) -> Setup {
 }
 
 fn mail_fixture() -> World {
+    mail_at(MAIL)
+}
+
+fn mail_at(url: &str) -> World {
     let fixture = Fixture {
         matches: RequestMatch {
             method: Some("POST".into()),
-            url: MAIL.into(),
+            url: url.into(),
         },
         response: FixtureResponse {
             body: Some("sent".into()),
@@ -134,10 +138,7 @@ impl Setup {
         trusted: &CertificateDer<'static>,
         protocol: &[u8],
     ) -> std::io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-        let stream = self.tunnel(to).await;
-        let config = trusting(trusted, None, protocol);
-        let name = ServerName::try_from(name.to_owned()).unwrap();
-        TlsConnector::from(config).connect(name, stream).await
+        secure(self.tunnel(to).await, name, trusted, protocol).await
     }
 
     async fn https(&self, request: &str) -> String {
@@ -209,6 +210,17 @@ async fn connect(stream: &mut TcpStream, to: &str) -> (String, String) {
     let head = String::from_utf8(head).unwrap();
     let (status, headers) = head.split_once("\r\n").unwrap();
     (status.to_owned(), headers.to_owned())
+}
+
+async fn secure(
+    tunnel: TcpStream,
+    name: &str,
+    trusted: &CertificateDer<'static>,
+    protocol: &[u8],
+) -> std::io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    let config = trusting(trusted, None, protocol);
+    let name = ServerName::try_from(name.to_owned()).unwrap();
+    TlsConnector::from(config).connect(name, tunnel).await
 }
 
 /// The whole answer, or nothing when the connection closed without one.
@@ -545,6 +557,60 @@ async fn a_client_that_waits_for_its_host_to_speak_is_refused() {
             "CONNECT tcp://smtp.mail.test:587"
         ]
     );
+}
+
+/// The machine stands still, as a busy host's virtual machines do for
+/// seconds: nothing runs, neither here nor at the proxy. It takes the client
+/// a moment then to go on.
+async fn the_machine_stands_still() {
+    std::thread::sleep(Duration::from_secs(6));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn a_client_on_a_machine_that_stood_still_is_still_heard() {
+    // At a port that does not say who speaks first.
+    let to = "api.mail.test:8443";
+    let its = replay(mail_at("https://api.mail.test:8443/email")).await;
+    let ours = its.authority.certificate();
+    // Before the first word of TLS, and before the request.
+    let tunnel = its.tunnel(to).await;
+    the_machine_stands_still().await;
+    let early = secure(tunnel, "api.mail.test", ours, b"http/1.1").await;
+    let answer = ask(early.unwrap(), &post("")).await;
+    assert!(answer.ends_with("sent"), "{answer}");
+    let late = its.secured(to, "api.mail.test", ours, b"http/1.1").await;
+    // The proxy is done with TLS by then, and waits for the request.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    the_machine_stands_still().await;
+    let answer = ask(late.unwrap(), &post("")).await;
+    assert!(answer.ends_with("sent"), "{answer}");
+    assert_eq!(its.gate.refused(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_client_of_the_web_may_be_slow_to_speak() {
+    let its = replay(mail_fixture()).await;
+    let to = "api.mail.test:443";
+    let ours = its.authority.certificate();
+    // One that reads whom it trusts only once it has its tunnel, as urllib3
+    // does, and one that is slow to ask.
+    let slow = || tokio::time::sleep(Duration::from_secs(6));
+    let early = async {
+        let tunnel = its.tunnel(to).await;
+        slow().await;
+        let secured = secure(tunnel, "api.mail.test", ours, b"http/1.1").await;
+        ask(secured.unwrap(), &post("")).await
+    };
+    let late = async {
+        let secured = its.secured(to, "api.mail.test", ours, b"http/1.1").await;
+        slow().await;
+        ask(secured.unwrap(), &post("")).await
+    };
+    let (early, late) = tokio::join!(early, late);
+    assert!(early.ends_with("sent"), "{early}");
+    assert!(late.ends_with("sent"), "{late}");
+    assert_eq!(its.gate.refused(), Vec::<String>::new());
 }
 
 #[tokio::test]
