@@ -72,7 +72,11 @@ pub(crate) async fn assert_state(
                     format!("nothing matches {wanted}, so it is not visible"),
                 )
             } else {
-                result(Outcome::Fail, format!("nothing matches {wanted}"))
+                let closest = spul_semantic::closest(&root, locator);
+                AssertResult {
+                    candidates: Some(closest).filter(|c| !c.is_empty()),
+                    ..result(Outcome::Fail, format!("nothing matches {wanted}"))
+                }
             })
         }
         Resolution::Ambiguous(candidates) => Err(Error::new(

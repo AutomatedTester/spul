@@ -898,6 +898,7 @@ fn resolve_one<'t>(
             format!("nothing matches {}", describe_locator(locator)),
         )
         .with_code(ErrorCode::ElementNotFound)
+        .with_candidates(spul_semantic::closest(root, locator))
         .with_next(look_at_tree(session))),
         Resolution::Ambiguous(candidates) => Err(Error::new(
             ErrorKind::Ambiguous,
