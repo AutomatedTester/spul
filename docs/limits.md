@@ -70,6 +70,13 @@ and where, is in [Supported frameworks](frameworks.md).
   `inert`. What a script does with a click on the drawing itself, Spul cannot know.
 - **A list item has no name of its own**, so a part of its text does not find it. A
   table row has: its text.
+- **A link with a `download` attribute** asks for its file without Chrome telling
+  anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
+  the action is a tool error; a service of the slice can. A file that the page
+  makes, or that the server sends as an attachment, works in both browsers.
+- **A download from a new tab** is recorded, and no action waits for it. An
+  action that saves several files of one name at once is a tool error in Chrome,
+  which writes each over the last.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
@@ -89,8 +96,14 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
   page of `www.shop.com`, when a transform or `zoom` changes its size or that of
   a frame around it. A tap, a hover or a scroll there is a tool error.
-- **Back, forward and reload work, and other events around the app do not yet**, such as
-  going to the background or getting a push message.
+- **Going back and forward, reloading, and being offline work. Other events around
+  the app do not yet**, such as going to the background or getting a push message.
+- **A service worker or shared worker may still reach the network** of an app that
+  is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
+  not at all. In Firefox, a request that another worker makes in such a test never
+  ends while the app is offline, if the app is at an `http:` address.
+- **Reloading an offline app that has a service worker** is a tool error in Firefox,
+  where a reload goes past the worker. It works in Chrome.
 
 ## Runs that repeat
 

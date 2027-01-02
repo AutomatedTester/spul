@@ -230,6 +230,7 @@ load. `node e2e/basket.test.ts` says why.
 | `click()` on a checkbox, to tick it | `check()` or `uncheck()`, which press only if they have to |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `browser.refresh()` | `session.reload()` |
+| Reading a download from its folder | `const { downloads } = await link("Export").tap()`, then `downloads[0].name` and `await downloads[0].text()` |
 | `waitForDisplayed()`, `waitUntil()`, `pause()` | Nothing, if it only waited. If it is what the test is about, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(3000)`, for a timer of the app | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
 | `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |

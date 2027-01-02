@@ -266,6 +266,24 @@ test("a failed action throws SpulFailure", async () => {
   await assert.rejects(session.app.button("Pay").tap(), SpulFailure);
 });
 
+test("requests() lists what the app sent, with the rest behind a long list's handles", async () => {
+  const { daemon, session } = await started();
+  const sent = (seq: number) => ({ seq, method: "POST", url: "https://mail.test/send", phase: "response", json: { to: `ada${seq}@example.com` } });
+  daemon.answers.push(
+    { requests: [sent(1)], bytes: 90, handles: ["h:s.1.2.0"] },
+    { value: [sent(4)], bytes: 90, handles: [] },
+    { requests: [], bytes: 40, handles: [] },
+  );
+  const all = await session.requests({ url: "https://mail.test/*", method: "POST" });
+  assert.deepEqual(all, [sent(1), sent(4)]);
+  assert.deepEqual(await session.requests(), []);
+  assert.deepEqual(daemon.calls, [
+    { method: "request.list", params: { run: "r1", url: "https://mail.test/*", method: "POST" } },
+    { method: "handle.read", params: { handle: "h:s.1.2.0" } },
+    { method: "request.list", params: { run: "r1" } },
+  ]);
+});
+
 test("tree() and timeline() are one call each, timeline on the session's run", async () => {
   const { daemon, session } = await started();
   daemon.answers.push({ version: 1, root: {}, bytes: 2, handles: [] }, { events: [], bytes: 0 });
@@ -374,4 +392,18 @@ test("send throws when the service refused or reset the connection", async () =>
     assert.match(error.message, /GET \/ to cart: refused/);
     return true;
   });
+});
+
+test("an action gives the files it saved, and reads them from the run", async () => {
+  const { daemon, session } = await started();
+  const text = "böard,3\n";
+  const value = Buffer.from(text).toString("base64");
+  const file = { name: "stock.csv", bytes: 9, handle: "h:d.7231.12" };
+  daemon.answers.push({ ...actPass, downloads: [file] }, { value, bytes: 80, handles: [] }, actPass);
+  const { downloads } = await session.app.link("Export").tap();
+  assert.deepEqual(downloads.map((d) => [d.name, d.bytes]), [["stock.csv", 9]]);
+  assert.equal(await downloads[0]?.text(), text);
+  const { method, params } = daemon.calls.at(-1)!;
+  assert.deepEqual([method, params], ["handle.read", { handle: "h:d.7231.12", max_bytes: 1036 }]);
+  assert.deepEqual((await session.app.link("Export").tap()).downloads, []);
 });
