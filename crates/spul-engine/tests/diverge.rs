@@ -595,3 +595,82 @@ periodic = [{ name = "order-email-retry", every_ms = 600000 }]
     );
     assert_eq!(first.causes.unwrap().len(), 2);
 }
+
+/// What the live view of `r` answers for `path`: the status and the body.
+async fn viewed(r: &Repo, path: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let root = r.dir.path();
+    tokio::spawn(spul_engine::view::serve(
+        listener,
+        root.to_path_buf(),
+        root.join("timelines"),
+        root.join("assets"),
+    ));
+    let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    tcp.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    tcp.read_to_string(&mut reply).await.unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    (head[9..12].parse().unwrap(), body.to_string())
+}
+
+#[tokio::test]
+async fn the_live_view_serves_a_runs_first_divergence_whole() {
+    let r = repo();
+    let commit = Some(r.commits[0].as_str());
+    let long = "x".repeat(20_000);
+    record(
+        &r.store,
+        "good",
+        Some("t"),
+        commit,
+        "paid",
+        RunOutcome::Pass,
+    );
+    record(&r.store, "bad", Some("t"), commit, &long, RunOutcome::Fail);
+    let blobs = || {
+        let dir = r.dir.path().join("timelines/blobs/sha256");
+        std::fs::read_dir(dir).unwrap().count()
+    };
+    let before = blobs();
+    let (status, body) = viewed(&r, "/timelines/bad/diverge.json").await;
+    assert_eq!(status, 200, "{body}");
+    let result: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["run"], "bad");
+    assert_eq!(result["baseline"], "good");
+    assert_eq!(result["outcome"], "diverged");
+    assert!(body.contains(&long), "the difference was cut");
+    // The view only reads.
+    assert_eq!(blobs(), before);
+}
+
+#[tokio::test]
+async fn the_live_view_has_no_divergence_for_a_run_with_no_baseline_or_still_going() {
+    let r = repo();
+    let commit = Some(r.commits[0].as_str());
+    record(
+        &r.store,
+        "first",
+        Some("t"),
+        commit,
+        "paid",
+        RunOutcome::Pass,
+    );
+    let going = r.store.create_run(
+        "going",
+        RunOptions {
+            started_at: "2026-12-20T11:00:00Z".into(),
+            test: Some("t".into()),
+            commit: commit.map(str::to_string),
+            ..RunOptions::default()
+        },
+    );
+    let _going = going.unwrap();
+    for run in ["first", "going", "nothing"] {
+        let (status, body) = viewed(&r, &format!("/timelines/{run}/diverge.json")).await;
+        assert_eq!(status, 404, "{run}: {body}");
+    }
+}

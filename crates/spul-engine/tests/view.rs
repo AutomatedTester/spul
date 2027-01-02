@@ -31,7 +31,7 @@ async fn served() -> Served {
     let store = Store::open(&timelines).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(view::serve(listener, timelines, assets));
+    tokio::spawn(view::serve(listener, dir.path().into(), timelines, assets));
     Served {
         addr,
         store,
@@ -194,6 +194,7 @@ async fn without_a_built_live_view_the_page_says_how_to_build_it() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(view::serve(
         listener,
+        dir.path().into(),
         dir.path().join("t"),
         dir.path().join("missing"),
     ));
@@ -286,6 +287,7 @@ async fn listing_runs_writes_nothing() {
     let timelines = dir.path().join("none");
     tokio::spawn(view::serve(
         listener,
+        dir.path().into(),
         timelines.clone(),
         dir.path().join("a"),
     ));
@@ -308,6 +310,7 @@ async fn a_client_that_never_finishes_its_request_is_let_go() {
     let patience = std::time::Duration::from_millis(200);
     tokio::spawn(view::serve_with_patience(
         listener,
+        dir.path().into(),
         dir.path().join("t"),
         dir.path().join("a"),
         patience,
