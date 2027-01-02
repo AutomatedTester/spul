@@ -22,21 +22,42 @@ interface Carried {
   start: Event;
   dropped: boolean;
   ended: boolean;
-  /** Whether that was while the button was still down, as Chrome does in a frame of another site. */
+  /** Whether it was over while the button was still down, as in Chrome in a frame of another site. */
   cut: boolean;
 }
 
 /**
+ * Whether the browser begins a drag in this window that it never ends. Chrome on
+ * a Mac does in a frame of another site than the page at the top, for a tool that
+ * drives it: no `dragend` comes, and the frame hears of no input after it, not of a
+ * key either. What a page cannot tell to be another site is taken for the same.
+ */
+export function neverEnds(win: Window): boolean {
+  // Firefox has no such list, or none that matters: it does not hang.
+  const top = Array.from(win.location?.ancestorOrigins ?? []).at(-1);
+  if (top === undefined || !win.navigator?.platform?.startsWith("Mac")) return false;
+  return siteOf(win.origin) !== siteOf(top);
+}
+
+/** The protocol, and the last two labels of the host or all of an address. */
+function siteOf(origin: string): string {
+  const [protocol, host = ""] = origin.replace(/:\d+$/, "").split("://");
+  const labels = host.split(".");
+  return `${protocol}://${/^\d+$/.test(labels.at(-1)!) ? host : labels.slice(-2).join(".")}`;
+}
+
+/**
  * Follows the drags in a window. `letGo` ends the wait for the button that is
- * down, and `setTimeout` is the window's own. What it returns is to hear of each
- * press.
+ * down, `setTimeout` is the window's own, and `endless` is what `neverEnds` says.
+ * What it returns is to hear of each press.
  */
 export function trackDrags(
-  win: Pick<Window, "addEventListener">,
+  win: Pick<Window, "addEventListener" | "removeEventListener">,
   probe: ProbeGlobal,
   tracker: IdleTracker,
   letGo: () => void,
   setTimeout: (cb: () => void, ms: number) => unknown,
+  endless = false,
 ): () => void {
   let carried: Carried | undefined;
   let end: (() => void) | undefined;
@@ -52,6 +73,32 @@ export function trackDrags(
   // A page that cancels it does the dragging. It has yet to hear of it here.
   const carries = () => carried !== undefined && !carried.start.defaultPrevented && !carried.ended;
 
+  // It fails either way, and this way what comes next is still heard. The page
+  // goes first, as it may cancel the drag to carry it out by itself.
+  const callOff = (now: Carried) => {
+    const e = now.start;
+    const cancel = () => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      now.cut = true;
+    };
+    // Added now, so after any listener that the page has on the window.
+    win.addEventListener("dragstart", cancel, { once: true });
+    // One that stops here never comes to the window. The microtask runs once the
+    // page's listener returns, when the event can still be cancelled.
+    for (const name of ["stopPropagation", "stopImmediatePropagation"] as const) {
+      const stop = e[name];
+      Object.defineProperty(e, name, {
+        configurable: true,
+        value: () => {
+          stop.call(e);
+          win.removeEventListener("dragstart", cancel);
+          queueMicrotask(cancel);
+        },
+      });
+    }
+  };
+
   win.addEventListener(
     "dragstart",
     (e) => {
@@ -64,6 +111,7 @@ export function trackDrags(
       };
       // On the element, which may have left the document by then.
       e.composedPath()[0]?.addEventListener("dragend", ended, { once: true });
+      if (endless) callOff(now);
     },
     { capture: true },
   );
