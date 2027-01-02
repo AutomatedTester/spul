@@ -1,0 +1,30 @@
+# The TOML twin of ServicesConfig.sqlite.json: a Rails app that keeps its
+# orders, its cache and its queue in SQLite, and an app that opens a file by
+# its path and makes its tables itself.
+[services.shop]
+start = ["bin/rails", "server"]
+runtime = "ruby"
+port = 3000
+database = "shop"
+
+[services.notes]
+start = ["node", "server.js"]
+runtime = "node"
+port = 3001
+database = "notes"
+
+[slices.shop]
+services = ["shop", "notes"]
+
+[databases.shop]
+engine = "sqlite"
+also = { CACHE_DATABASE_URL = "cache", QUEUE_DATABASE_URL = "queue" }
+
+[databases.shop.migrate]
+command = ["bin/rails", "db:prepare"]
+inputs = ["db"]
+
+[databases.notes]
+engine = "sqlite"
+variable = "NOTES_DB"
+url = "{path}"

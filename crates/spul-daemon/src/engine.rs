@@ -15,11 +15,11 @@ use spul_protocol::{
         Capability, ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
         DivergeResult, Error, GraphGapsParams, GraphGapsResult, HttpSendParams, HttpSendResult,
-        Node, ProbeAccess, RunItem, SessionClient, SessionPromoteParams, SessionSnapshot,
-        SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, TestRunParams,
+        Node, ProbeAccess, RequestListParams, RunItem, SessionClient, SessionPromoteParams,
+        SessionSnapshot, SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, TestRunParams,
         TimelineQueryParams,
     },
-    timeline::Event,
+    timeline::{AnsweredBy, Event, NetworkPhase},
     tool::ToolError,
 };
 
@@ -103,6 +103,24 @@ pub struct Written {
     pub snapshot: Option<String>,
 }
 
+/// One request of a run, as [`Engine::requests`] gives it: a
+/// [`SentRequest`](spul_protocol::protocol::SentRequest) before the daemon
+/// says how its body is read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    pub seq: u64,
+    pub process: Option<String>,
+    pub method: String,
+    pub url: String,
+    pub phase: NetworkPhase,
+    pub status: Option<u16>,
+    pub answered_by: Option<AnsweredBy>,
+    /// What it sent, if anything.
+    pub body: Option<Vec<u8>>,
+    /// Whether it may have sent a body that the run does not have.
+    pub unread: bool,
+}
+
 fn ni<T>(what: &'static str) -> EngineResult<T> {
     Err(ToolError::NotImplemented(what).into())
 }
@@ -172,6 +190,12 @@ pub trait Engine: Send + Sync + 'static {
     /// sequence order. The daemon applies `max_bytes`.
     async fn events(&self, _: &TimelineQueryParams) -> EngineResult<Vec<Event>> {
         ni("timeline.query")
+    }
+
+    /// The HTTP requests of a run that fit, in the order they were sent, each
+    /// with its whole body. The daemon applies `max_bytes`.
+    async fn requests(&self, _: &RequestListParams) -> EngineResult<Vec<Sent>> {
+        ni("request.list")
     }
 
     /// The bytes stored under `hash` in the blob store, such as a frame's
@@ -271,6 +295,12 @@ pub trait Engine: Send + Sync + 'static {
         _: &SessionPromoteParams,
     ) -> EngineResult<PromoteTarget> {
         ni("session.promote")
+    }
+
+    /// Takes what the world redacts out of the steps of a promoted test,
+    /// whose code people commit.
+    fn redact(&self, _: &Session, _: &mut [Step]) -> EngineResult<()> {
+        Ok(())
     }
 
     /// Writes a promoted test's code at its target, with the tape and

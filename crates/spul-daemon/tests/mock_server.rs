@@ -56,6 +56,7 @@ fn valid_params(method: Method) -> Value {
             json!({"session": "s1", "predicate": "never", "subject": {"stream": "tree", "locator": {"role": "alert"}}})
         }
         Method::TimelineQuery => json!({"run": "r1"}),
+        Method::RequestList => json!({"run": "r1"}),
         Method::BuildRun => json!({}),
         Method::TestRun => json!({"selection": "all"}),
         Method::ClockAdvance => json!({"session": "s1", "ms": 1000}),

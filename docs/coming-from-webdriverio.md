@@ -148,6 +148,69 @@ apart. An icon with no text needs a name too: `<button aria-label="Empty basket"
 These are changes to your app. They also make it work for people who use a screen
 reader.
 
+### Page objects
+
+Keep them. A class keeps its name, its getters and its methods. Copy it to a new file for
+the new tests, as the old suite still needs its own. What changes is that it takes the
+session, as each test has its own:
+
+```ts
+// e2e/pages/login.ts
+import type { Session } from "@spul/test";
+
+export class LoginPage {
+  readonly session: Session;
+
+  constructor(session: Session) {
+    this.session = session;
+  }
+
+  get email() {
+    return this.session.app.textbox("Email");
+  }
+
+  async signIn(email: string) {
+    await this.session.open("http://shop/");
+    await this.email.type(email);
+    await this.session.app.button("Sign in").tap();
+  }
+}
+```
+
+So `export default new LoginPage()` goes, and a test makes one:
+
+```ts
+test("signs in", async (session) => {
+  const login = new LoginPage(session);
+  await login.signIn("ada@example.com");
+  await expect(session.app.heading("Products")).toBeVisible();
+});
+```
+
+- **A class for a part of the page** takes an `Element` in place of a selector, and looks
+  inside it: `new Card(session.app.role("listitem", "Oak board"))`.
+- **A base class moves too.** If its `open(path)` called `browser.url(path)`, it now needs the
+  whole address: ``session.open(`http://shop${path}`)``.
+- **A method that checks something** keeps its check, with `expect` from `@spul/test`.
+- **A method that gave a text** gives the element, and the test checks that. For a count,
+  check by name what is there and what is not.
+- **A method that picked by place**, such as the first of a list, takes a name.
+- **A method that only waited** can go.
+
+Node.js runs these files as they are, and does not read `tsconfig.json`. So a file that
+worked before may not load:
+
+| In the old file | In the new one |
+| --- | --- |
+| `constructor(private root: string)` | A field, set in the constructor, as above |
+| `from "./pages/base"` | `from "./pages/base.ts"` |
+| `import { User }`, where `User` is a type | `import { type User }` |
+| `enum Size { Small = "small" }` | `const Size = { Small: "small" } as const` |
+| `from "@pages/base"`, a path of `tsconfig.json` | `from "#pages/base.ts"`, with `"imports": { "#pages/*": "./e2e/pages/*" }` in `package.json` |
+
+A result that has the name of a file, such as `my-app::e2e/basket.test.ts`, is a file that
+did not load. It says why.
+
 ## Command by command
 
 | WebdriverIO | Spul |
@@ -164,6 +227,7 @@ reader.
 | `selectByVisibleText("Next day")` | `choose("Next day")` |
 | `moveTo()`, `scrollIntoView()` | `hover()`, `scroll()` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| Reading a download from its folder | `const { downloads } = await link("Export").tap()`, then `downloads[0].name` and `await downloads[0].text()` |
 | `waitForDisplayed()`, `waitUntil()`, `pause()` | Nothing, if it only waited. If it is what the test is about, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(3000)`, for a timer of the app | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
 | `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |
@@ -177,7 +241,8 @@ reader.
 | `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
 | `browser.mock(url)` | An answer in `spul.toml`: see below |
 | `saveScreenshot()` | Nothing. Every step has one, in `spul view` |
-| Page objects | Functions that take the session. Many are no longer worth having |
+| Page objects | [Page objects](#page-objects), made from the session |
+| `browser.addCommand()` | A function that takes the session |
 
 ### Text
 

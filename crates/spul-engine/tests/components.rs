@@ -219,6 +219,22 @@ async fn a_component_mounts_alone_with_its_props_and_remounts_in_place() {
 }
 
 #[tokio::test]
+async fn a_component_is_mounted_afresh_after_its_page_is_loaded_again() {
+    let Some(options) = browser() else { return };
+    let dir = repo("");
+    let c = Client::new(dir.path(), options);
+    let (s, _) = c.session("@x/web::badge").await;
+    c.mount(&s, json!({"outcome": "fail"})).await.unwrap();
+    let reload = json!({"session": s, "event": "reload"});
+    c.ok(Method::AppLifecycle, reload).await;
+    assert!(!c.shows(&s, "status", "Outcome: fail").await);
+    c.mount(&s, json!({"outcome": "pass"})).await.unwrap();
+    assert!(c.shows(&s, "status", "Outcome: pass").await);
+    assert!(c.shows(&s, "text", "mount 1").await);
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+#[tokio::test]
 async fn a_rebuilt_component_is_mounted_in_a_fresh_page() {
     let Some(options) = browser() else { return };
     let dir = repo("");
@@ -304,6 +320,21 @@ fn fetching(url: &str) -> String {
         "const status = await fetch({url:?}).then((r) => r.text(), () => \"no answer\");\n\
          export const Badge = (): string[] => [`Outcome: ${{status}}`, \"\"];\n"
     )
+}
+
+#[tokio::test]
+async fn a_component_may_ask_for_the_location_that_the_world_gives() {
+    let Some(options) = browser() else { return };
+    let dir = repo("device = { location = { latitude = 51.5, longitude = -0.12 } }\n");
+    let badge = "const at = await new Promise<string>((done) => navigator.geolocation.getCurrentPosition(\n\
+         \x20 (at) => done(`${at.coords.latitude} ${at.coords.longitude}`), (e) => done(`nowhere ${e.code}`)));\n\
+         export const Badge = (): string[] => [`Outcome: ${at}`, \"\"];\n";
+    write(dir.path(), "web/badge.ts", badge);
+    let c = Client::new(dir.path(), options);
+    let (s, _) = c.session("@x/web::where").await;
+    c.mount(&s, json!({})).await.unwrap();
+    assert!(c.shows(&s, "status", "Outcome: 51.5 -0.12").await);
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
 }
 
 #[tokio::test]

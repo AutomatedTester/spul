@@ -47,8 +47,16 @@ import threading
 import time as _time
 import types
 import uuid as _uuid
+import weakref
 
 from ._imports import after_import
+
+if sys.platform == "win32":
+    from . import _system_windows as _system
+elif sys.platform == "linux":
+    from . import _system_linux as _system
+else:
+    from . import _system_macos as _system
 
 # The runtime's own, before the probe replaces them.
 _real_module = types.ModuleType("time", _time.__doc__)
@@ -56,7 +64,6 @@ _real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_sleep = _time.sleep
-_real_clock_gettime = getattr(_time, "clock_gettime", None)  # not on Windows
 _real_start_new_thread = _thread.start_new_thread
 _allocate_lock = _thread.allocate_lock
 
@@ -172,6 +179,11 @@ _IDLE_CPU_S = 0.0002
 _OTHERS_S = 1.0
 _HANDED_LOOKS = 1 if sys.platform == "linux" else 3
 
+#: How many times ``clock.advance`` lets a loop turn for what one timer woke,
+#: and how many where the loop does not say what it has left (uvloop).
+_TURNS = 100
+_BLIND_TURNS = 10
+
 #: How long ``clock.advance`` waits for the thread of a ``threading.Timer``
 #: to begin its wait.
 _BEGIN_S = 1.0
@@ -212,76 +224,60 @@ class _Timer(asyncio.TimerHandle):
             self.clock._cancelled(self)
 
 
-def _windows_kernel():
-    import ctypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenThread.restype = ctypes.c_void_p
-    kernel.QueryThreadCycleTime.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    return ctypes, kernel
-
-
-_ctypes, _kernel = _windows_kernel() if sys.platform == "win32" else (None, None)
-
-
-def _processor_time(native_id):
-    """How much processor time a thread has used, in seconds, or ``None``
-    once it has ended. Where the system does not say (macOS), it is always 0,
-    and only a thread's place in its code tells whether it runs."""
-    if sys.platform == "linux":
-        try:
-            # The clock pthread_getcpuclockid gives, which is not safe to ask
-            # for a thread that may have ended.
-            return _real_clock_gettime((~native_id << 3) | 6)
-        except OSError:
-            return None
-    if _kernel is None:
-        return 0.0
-    handle = _kernel.OpenThread(0x0800, False, native_id)  # THREAD_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return None
-    try:
-        # Exact, where the times Windows keeps for a thread are 16 ms apart.
-        # About 2.5 GHz: it only has to tell running from waiting.
-        cycles = _ctypes.c_ulonglong()
-        return cycles.value / 2.5e9 if _kernel.QueryThreadCycleTime(handle, _ctypes.byref(cycles)) else None
-    finally:
-        _kernel.CloseHandle(handle)
-
-
-def _can_run(native_id):
-    """Whether the system says that a thread is running or about to."""
-    try:
-        with open("/proc/self/task/%d/stat" % native_id, "rb") as f:
-            return f.read().rpartition(b")")[2].split()[0] == b"R"
-    except (OSError, IndexError):
-        return False
-
-
 class _Watch:
     """Tells whether a thread is waiting, by looking at it now and then."""
 
     def __init__(self, ident, native_id, used=None):
         self.ident = ident
         self.native_id = native_id
+        self._moved(None, used)
+
+    def _moved(self, place, used):
+        self.place = place
         self.used = used
-        self.place = None
         self.looks = 0
         self.since = _real_monotonic()
+        #: Whether it waits for sure, as the system says so or it has ended.
+        self.sure = False
+        #: Whether it did nothing only for want of a processor.
+        self.starved = False
 
-    def waits(self, frames):
+    def _rests(self, frames):
         """Whether it has ended, or done nothing for ``BLOCKED_S``."""
         frame = frames.get(self.ident)
-        used = _processor_time(self.native_id)
+        used = _system.processor_time(self.native_id)
         if frame is None or used is None:
+            self.sure = True
             return True
         place = (id(frame), frame.f_lasti)
-        now = _real_monotonic()
         if place != self.place or used - (self.used or 0.0) > _IDLE_CPU_S:
-            self.place, self.used, self.looks, self.since = place, used, 0, now
+            self._moved(place, used)
         self.looks += 1
-        return self.looks > _BLOCKED_LOOKS and now - self.since >= BLOCKED_S
+        self.seen = used
+        return self.looks > _BLOCKED_LOOKS and _real_monotonic() - self.since >= BLOCKED_S
+
+    def waits(self, frames):
+        return bool(_waiting([self], frames))
+
+
+def _waiting(watches, frames):
+    """Those of these watches whose thread waits, or has ended. One that did
+    nothing for a while may have had no processor in that time, on a busy
+    machine: the system says which it is."""
+    resting = [watch for watch in watches if watch._rests(frames)]
+    unsure = [watch.native_id for watch in resting if not watch.sure]
+    runnable = _system.runnable(unsure) if unsure else ()
+    for watch in list(resting):
+        if watch.sure:
+            continue
+        watch.starved = watch.native_id in runnable
+        # It may have run, and begun to wait, while the system was asked.
+        if watch.starved or _system.processor_time(watch.native_id) != watch.seen:
+            watch.looks, watch.since = 0, _real_monotonic()
+            resting.remove(watch)
+        else:
+            watch.sure = True
+    return resting
 
 
 class _Sleeper:
@@ -330,6 +326,8 @@ class VirtualClock:
         self._turned = threading.Condition(self._lock)
         self._sleeping = {}  # by thread: the _Sleeper it waits in
         self._restless = set()  # threads that never stop, by native id
+        #: Event loops that went on for too long after a timer.
+        self._busy_loops = weakref.WeakSet()
         self._pending = []  # heap of (due, seq, timer)
         self._library = []  # the same, for libraries' own timers
         self._cancels = 0  # timers cancelled since the heaps were compacted
@@ -505,7 +503,7 @@ class VirtualClock:
         the processor so far, by native id, with its ident."""
         me = _thread.get_ident()
         return {
-            t.native_id: (t.ident, _processor_time(t.native_id))
+            t.native_id: (t.ident, _system.processor_time(t.native_id))
             for t in threading.enumerate()
             if t.native_id and t.ident != me and t.ident not in self._sleeping
         }
@@ -543,22 +541,32 @@ class VirtualClock:
         with self._lock:
             while not self.released:
                 others = {n: t for n, t in self._look().items() if t[0] not in seen and n not in self._restless}
+                still = []
                 for native_id, (ident, used) in others.items():
                     if native_id in watched or used is None:
                         continue
-                    if native_id not in before or used != before[native_id][1] or _can_run(native_id):
+                    if native_id not in before or used != before[native_id][1]:
                         watched[native_id] = _Watch(ident, native_id, used)
+                    else:
+                        still.append(native_id)
                 frames = sys._current_frames() if watched else {}
-                busy = [
-                    n for n, watch in watched.items() if watch.ident not in self._sleeping and not watch.waits(frames)
-                ]
+                awake = [watch for watch in watched.values() if watch.ident not in self._sleeping]
+                waiting = _waiting(awake, frames)
+                busy = [watch for watch in awake if watch not in waiting]
                 looks += 1
                 # One that was just handed something may not show it at once.
-                if not busy and (looks > _HANDED_LOOKS or not others):
+                done = not busy and (looks > _HANDED_LOOKS or not others)
+                if still and (done or _system.QUICK):
+                    # It may have had no processor since.
+                    for native_id in _system.runnable(still):
+                        ident, used = others[native_id]
+                        watched[native_id] = _Watch(ident, native_id, used)
+                        done = False
+                if done:
                     return
                 if _real_monotonic() - began > _OTHERS_S:
                     # They have work of their own, not what they were handed.
-                    self._restless.update(busy)
+                    self._restless.update(watch.native_id for watch in busy if not watch.starved)
                     return
                 self._turned.wait(0.001)
 
@@ -683,10 +691,12 @@ class VirtualClock:
         return self.state(fired)
 
     def _run_on_loop(self, timer):
-        """Runs a timer on its loop's thread, then lets that loop turn once,
-        so what the callback woke (tasks, futures) runs at this time too. A
-        loop whose thread sleeps on the clock meanwhile, or waits while
-        another thread does, has gone as far as it can. Returns the thread."""
+        """Runs a timer on its loop's thread, then lets that loop turn until
+        nothing is left to run, so what the callback woke (tasks, futures, and
+        what waits for those) runs at this time too. A library's timer gets
+        one turn, and so does a loop that was seen never to rest. A loop whose
+        thread sleeps on the clock meanwhile, or waits while another thread
+        does, has gone as far as it can. Returns the thread."""
         loop = timer._loop
         if loop.is_closed():
             return  # Its timers will never run.
@@ -695,13 +705,23 @@ class VirtualClock:
                 heapq.heappush(self._pending, (timer.due, timer.seq, timer))
             raise RuntimeError("the event loop of a timer due at %r is not running" % timer.due)
         done = []
+        rested = []
+        once = timer.internal or loop in self._busy_loops
         # uvloop does not say which thread it is on until it runs the timer.
         thread = [getattr(loop, "_thread_id", None), None]
 
         def turned():
+            ready = getattr(loop, "_ready", None)
             with self._lock:
                 done.append(True)
+                more = not once and len(done) < (_BLIND_TURNS if ready is None else _TURNS if ready else 0)
+                if not more:
+                    if ready and not once:
+                        self._busy_loops.add(loop)
+                    rested.append(True)
                 self._turned.notify_all()
+            if more:
+                loop.call_soon(turned)
 
         def run():
             thread[:] = _thread.get_ident(), _thread.get_native_id()
@@ -729,8 +749,26 @@ class VirtualClock:
                             return thread[0]
                 self._turned.wait(0.001)
             else:
+                self._let_rest(loop, rested, thread)
                 return thread[0]
         raise RuntimeError("the event loop did not run a timer due at %r within %ss" % (timer.due, RUN_TIMEOUT_S))
+
+    def _let_rest(self, loop, rested, thread):
+        """Waits until a loop has ``rested`` or can go no further: what it
+        runs sleeps on the clock, or waits for something else, such as an
+        answer. ``thread`` is the loop's, by ident and native id. With the
+        lock."""
+        began = _real_monotonic()
+        watch = None
+        while not rested and not self._asleep(loop):
+            if _real_monotonic() - began > _OTHERS_S:
+                self._busy_loops.add(loop)
+                return
+            if thread[0]:
+                watch = watch or _Watch(*thread)
+                if watch.waits(sys._current_frames()):
+                    return
+            self._turned.wait(0.001)
 
     def _run_internal(self, timer):
         """Runs a library's timer. Returns ``False`` when its loop is not

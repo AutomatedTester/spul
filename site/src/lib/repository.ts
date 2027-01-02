@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** Where Spul's source is, for every link the site has to it. */
-export const REPOSITORY = "https://github.com/AutomatedTester/spul";
+export const REPOSITORY = "https://github.com/spul-dev/spul";
 
 /** The branch those links show. */
 export const BRANCH = "trunk";

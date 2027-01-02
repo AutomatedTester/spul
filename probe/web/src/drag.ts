@@ -22,6 +22,8 @@ interface Carried {
   start: Event;
   dropped: boolean;
   ended: boolean;
+  /** Whether that was while the button was still down, as Chrome does in a frame of another site. */
+  cut: boolean;
 }
 
 /**
@@ -54,7 +56,7 @@ export function trackDrags(
     "dragstart",
     (e) => {
       if (!e.isTrusted) return;
-      const now: Carried = { start: e, dropped: false, ended: false };
+      const now: Carried = { start: e, dropped: false, ended: false, cut: false };
       carried = now;
       const ended = () => {
         now.ended = true;
@@ -76,6 +78,7 @@ export function trackDrags(
   );
 
   probe.handlers["drag.held"] = () => {
+    if (carried?.ended && !carried.dropped && !carried.start.defaultPrevented) carried.cut = true;
     tracker.mark(INPUT);
     letGo();
     return null;
@@ -90,7 +93,7 @@ export function trackDrags(
     return null;
   };
   probe.handlers["drag.ended"] = () => {
-    const ended = !carries() || carried?.dropped === true;
+    const ended = !carried?.cut && (!carries() || carried?.dropped === true);
     carried = undefined;
     return ended;
   };

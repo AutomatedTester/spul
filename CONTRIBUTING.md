@@ -135,7 +135,10 @@ suite through it.
 CI runs for a pull request against `trunk`. One on top of another waits its
 turn, since GitHub runs only so many jobs at once: it is tested when it is
 retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
-on its branch (`gh workflow run ci.yml --ref <branch>`).
+on its branch (`gh workflow run ci.yml --ref <branch>`). A run by hand leaves
+out Windows, which would double it, as the run against `trunk` has what the
+change needs there. Add `-f windows=true` for a change that is about Windows.
+For a stack, run the top branch: it has the changes of all those below it.
 
 A pull request that changes only files in `spec/` skips nearly all of it. If
 it changes a schema or an example, one job runs the tests that read them; if
@@ -159,11 +162,12 @@ SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merg
 
 Windows takes nearly half of the machine time, so there a change to shared code
 runs a small check: the Rust tests of builds, services and the CLI for a change
-to Spul, the part named `spul ci` for one to a probe or another package, and
-that part and the CLI's tests for one to a skill. A file with code for Windows
-runs all that it can affect, and one for Unix alone runs nothing. CI goes by the
-file's name, such as `system_windows.rs` or `system_unix.rs`, and else by what
-is in it, such as `cfg(windows)` or `win32`.
+to Spul, the part named `spul ci` for one to another package, with the part
+named `probes` too for one to a probe, and `spul ci` and the CLI's tests for one
+to a skill. A file with code for Windows runs all that it can affect, and one for
+Unix alone runs nothing. CI goes by the file's name, such as `system_windows.rs`
+or `system_unix.rs`, and else by what is in it, such as `cfg(windows)` or
+`win32`.
 So keep code for one platform in a file of its own.
 
 What a pull request left out runs on `trunk`. When that fails, CI opens an issue
@@ -179,7 +183,7 @@ CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, the checkout's tests, and everything else. The own tests of
 the Node.js, Python and Ruby probes use no browser, so they run on Chrome's side
-only.
+only. On Windows they are a job of their own.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others. Those that measure its speed take both sides of the comparison from
@@ -197,7 +201,8 @@ typing, run it on your branch with
 `gh workflow run mac-nightly.yml --ref <branch>`.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
 the same way, in Chrome for the pull requests that can affect it and in Firefox
-each night. The plays with a step cut out run only on Linux.
+each night. The plays with a step cut out run only on Linux. Each night one test
+starts Edge there: `gh workflow run windows.yml --ref <branch> -f browser=edge`.
 `.github/workflows/starters.yml` makes a project with each framework's own
 starter each night, and has Spul build and test it unchanged
 ([starters](starters/README.md)).
@@ -205,6 +210,11 @@ starter each night, and has Spul build and test it unchanged
 from, and tries them on machines with no browser and none of this repository
 ([packaging](packaging/README.md)): on Linux and Windows for a pull request that
 changes them, and on every system each night.
+`.github/workflows/android.yml` tests the checkout's Android app
+(`examples/checkout/android`) on the machine and in an emulator. A pull request
+that changes the app or the tapes that answer it is tested on Android 16, the
+most used version. `trunk` is tested on 17 too, after such a change and each
+night. It runs Gradle, as Spul does not build Android apps yet.
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
@@ -214,8 +224,9 @@ shop's files (`.github/actions/setup-shop`). A Postgres is running for the
 shop's own tests, with `PGHOST`, `PGUSER` and `PGPASSWORD` saying how to reach
 it.
 The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
-tested, and the last job of a run fails when it does not. It prints the table
-to put there after a framework moves to a new minor version. A new shop needs
+tested. For a pull request each job fails when its own row does not, and says
+which version or place it tested. On `trunk` the last job of a run checks the
+whole table, and prints the one to put there. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
 Each night a shop with a patch in `examples/shop/previous` is also tested on an
 earlier version of its framework, and `.github/workflows/shops-newest.yml`
@@ -401,8 +412,8 @@ Chrome by default, or Edge or Firefox with `SPUL_BROWSER=edge` or
   `SPUL_CHROMEDRIVER`, `SPUL_CHROME` and `SPUL_CHROME_ARGS` (for example
   `--no-sandbox` in a container).
 - Edge (`SPUL_BROWSER=edge`) is the same with msedgedriver: `SPUL_EDGEDRIVER`,
-  `SPUL_EDGE` and `SPUL_EDGE_ARGS`. CI does not run in it,
-  and neither do spul-bench and rung 1 of `e2e`.
+  `SPUL_EDGE` and `SPUL_EDGE_ARGS`. CI runs one test in it, each night on
+  Windows. spul-bench and rung 1 of `e2e` do not run in it.
 - Firefox speaks BiDi itself, so Spul starts it directly with its BiDi
   server on. The tests look for `firefox` on `PATH`, or take
   `SPUL_FIREFOX` and `SPUL_FIREFOX_ARGS`. Clients that start their session
@@ -436,8 +447,8 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `liveview`, `client/ts`, `e2e`, `testdata` | Live view, client, e2e suite |
 | `crates/spul-engine`, `.github` | Integration: the wired engine and CI |
 | `crates/spul-diverge` | First divergence |
-| `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
-| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
+| `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `cookies`, `device`, `snapshot`) |
+| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue, a web client and an Android app |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
 | `packaging` | The npm packages people install Spul from: `@spul/test`, and one for each system with the program, the probes and the live view |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |

@@ -69,6 +69,17 @@ pub trait App: Send + Sync {
     async fn probe_call_frames(&self, _command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         Ok(Vec::new())
     }
+    /// Sends a command to the probe of one frame, named as the tree source
+    /// names it in [`Place::frame`](spul_semantic::Place::frame).
+    /// `None` if no probe is there any more.
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the app's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
+    }
     /// The next message the probe sent, with the document that sent it, named
     /// as [`document`](Self::document) does. Dropping the future must not
     /// lose one. An app that names its documents has to name them here too:
@@ -89,12 +100,22 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// The language of the browser that shows the app, or `None` if none does:
+    /// see [`BrowserSession::language`].
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
     /// Whether a [`Hold`](Input::Hold) was not let go, as when its action was
     /// cancelled.
     fn button_down(&self) -> bool {
         false
+    }
+    /// Whether what is pressed in a frame, where the mouse is, can be dragged
+    /// out of it to this point.
+    fn drags_out_to(&self, _to: (f64, f64)) -> bool {
+        true
     }
     /// The next dialog for picking files that the app opened, one it opened
     /// before this was asked too, or `None` if none does `within` that time.
@@ -121,6 +142,12 @@ impl<B: BrowserSession> App for B {
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         BrowserSession::probe_call_frames(self, command).await
     }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        BrowserSession::probe_call_frame(self, frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        BrowserSession::frame_document(self, frame).await
+    }
     async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
         BrowserSession::next_probe_message(self).await
     }
@@ -136,8 +163,22 @@ impl<B: BrowserSession> App for B {
     fn button_down(&self) -> bool {
         BrowserSession::button_down(self)
     }
+    fn drags_out_to(&self, to: (f64, f64)) -> bool {
+        BrowserSession::drags_out_to(self, to)
+    }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        BrowserSession::language(self).await
+    }
     async fn input(&self, input: Input) -> ToolResult<()> {
-        self.perform_input(webdriver_input(&input)).await
+        match (&input, self.touch()) {
+            // A finger is nowhere until it touches.
+            (Input::Aim { .. }, true) => Ok(()),
+            (Input::Press { at }, true) => self.perform_input(finger(*at)).await,
+            (Input::Tap { .. }, true) => Err(ToolError::NotImplemented(
+                "a right click, a double click or a click with a key held, on a device with touch,",
+            )),
+            _ => self.perform_input(webdriver_input(&input)).await,
+        }
     }
     async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
         BrowserSession::file_dialog(self, within).await
@@ -233,6 +274,20 @@ fn tap(how: &Tap) -> Value {
     let sources = both.as_array_mut().expect("a list of devices");
     sources.push(json!({"type": "key", "id": "spul-keyboard", "actions": keyboard}));
     both
+}
+
+/// A finger that touches `at` and lifts.
+fn finger((x, y): (f64, f64)) -> Value {
+    json!([{
+        "type": "pointer",
+        "id": "spul-finger",
+        "parameters": {"pointerType": "touch"},
+        "actions": [
+            {"type": "pointerMove", "x": x, "y": y},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pointerUp", "button": 0},
+        ],
+    }])
 }
 
 /// One payload for the mouse.

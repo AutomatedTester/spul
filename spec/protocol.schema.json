@@ -63,7 +63,8 @@
         "graph.gaps",
         "app.lifecycle",
         "http.send",
-        "component.mount"
+        "component.mount",
+        "request.list"
       ]
     },
     "McpToolName": {
@@ -73,7 +74,7 @@
     },
     "BoundedMethods": {
       "description": "The methods whose replies can grow. Each takes max_bytes (262144 when absent) and its reply reports bytes and lists handles for the parts it cut, which handle.read returns. See spec/agents.md.",
-      "const": ["act.perform", "http.send", "tree.get", "timeline.query", "timeline.diverge", "contract.check", "build.run", "test.run", "handle.read", "graph.gaps"]
+      "const": ["act.perform", "http.send", "tree.get", "timeline.query", "timeline.diverge", "contract.check", "build.run", "test.run", "handle.read", "graph.gaps", "request.list"]
     },
     "Error": {
       "description": "Every error is actionable: it says what kind of failure it is, lists candidates where a choice was ambiguous, and lists the valid next calls.",
@@ -168,15 +169,17 @@
       "additionalProperties": false
     },
     "Locator": {
-      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
+      "description": "Find an element by meaning: a role, its accessible name and optionally the element it sits inside. name is the whole name; contains is a part of it, as in 8 documents for a text that says 8 documents found. In both, case counts, and runs of whitespace count as one space. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
       "type": "object",
       "properties": {
         "role": { "type": "string", "minLength": 1 },
         "name": { "type": "string" },
+        "contains": { "type": "string", "pattern": "\\S" },
         "within": { "$ref": "#/$defs/Locator" },
         "handle": { "type": "string", "minLength": 1 }
       },
       "oneOf": [{ "required": ["role"] }, { "required": ["handle"] }],
+      "not": { "anyOf": [{ "required": ["name", "contains"] }, { "required": ["handle", "contains"] }] },
       "additionalProperties": false
     },
     "Node": {
@@ -348,7 +351,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen and drag.ended, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, tab.opened, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -364,10 +367,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. bounds is the part of it to bring into view, in viewport CSS pixels, as when it is a frame and what matters is something in it; left out, it is the whole node. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
-          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" }, "bounds": { "$ref": "#/$defs/Bounds" } },
           "additionalProperties": false
         },
         {
@@ -382,6 +385,20 @@
           "type": "object",
           "required": ["type"],
           "properties": { "type": { "const": "chosen" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks how to type this text into the field of this node id, which has the focus, where the browser gives the field parts of its own, such as a date input. locale is the language of the browser itself, which orders those parts, and not one that the page was told instead. Replies ProbeFilling, or null for any other field: the text is typed there as it is.",
+          "type": "object",
+          "required": ["type", "node", "text"],
+          "properties": { "type": { "const": "fill" }, "node": { "type": "string" }, "text": { "type": "string" }, "locale": { "type": "string", "minLength": 1 } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Ends the last fill, once its keys are pressed or will not be. Replies whether the field took the text, as of the last input that the browser told the page of.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "filled" } },
           "additionalProperties": false
         },
         {
@@ -430,6 +447,13 @@
           "additionalProperties": false
         },
         {
+          "description": "Puts the virtual clock of a page that began at an earlier time at to_ms (a Date.now value), as if it had begun that much later. Runs nothing: each pending timer and animation frame has as long to go as before. to_ms before the clock's position is a tool error. Replies ProbeClockState.",
+          "type": "object",
+          "required": ["type", "to_ms"],
+          "properties": { "type": { "const": "clock.set" }, "to_ms": { "type": "number" } },
+          "additionalProperties": false
+        },
+        {
           "description": "Reads the page's virtual clock. Replies ProbeClockState.",
           "type": "object",
           "required": ["type"],
@@ -437,10 +461,17 @@
           "additionalProperties": false
         },
         {
-          "description": "The page's navigation to url ended and brought no new page: a download, an answer with no content, or a failure. The probe stops waiting for that page. Does nothing if the probe is not waiting for url. Replies null.",
+          "description": "The page's navigation to url ended and brought no new page: a download that is complete or was given up, an answer with no content, or a failure. The probe stops waiting for that page. Does nothing if the probe is not waiting for url. Replies null.",
           "type": "object",
           "required": ["type", "url"],
-          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" } },
+          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" }, "download": { "description": "True for a file, which the browser has or gave up on. That ends one wait, not all for url, and the first one for any file if none is for url. Absent for anything else.", "type": "boolean" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "The page has opened a tab, which the daemon knows of now. The probe stops waiting for it. Does nothing if the probe is not waiting for one. Replies null.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "tab.opened" } },
           "additionalProperties": false
         },
         {
@@ -472,7 +503,25 @@
       "required": ["version", "root"],
       "properties": {
         "version": { "type": "integer", "minimum": 0 },
-        "root": { "$ref": "#/$defs/Node" }
+        "root": { "$ref": "#/$defs/Node" },
+        "frames": {
+          "description": "The frames in this document's tree, in document order; absent if there are none. globalThis.__spulProbe.frames has their windows, in the same order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ProbeFrame" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFrame": {
+      "description": "Where a frame shows its page: node is the id of the frame's own node in this document's tree. A point x, y of the frame's viewport is at left + x * scale, top + y * scale of this document's.",
+      "type": "object",
+      "required": ["node", "left", "top", "scale"],
+      "properties": {
+        "node": { "type": "string" },
+        "left": { "type": "number" },
+        "top": { "type": "number" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 }
       },
       "additionalProperties": false
     },
@@ -491,6 +540,19 @@
           "type": "integer",
           "minimum": 0
         }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFilling": {
+      "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no keys can set it: the field is of a kind that none set, such as a color input, or does not have the focus.",
+      "type": "object",
+      "properties": {
+        "keys": {
+          "description": "The keys to press and release one after the other, each as WebDriver writes it. The probe marks an input for each.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "takes": { "description": "Such as 2026-12-31, or 70 for a slider.", "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },
@@ -730,8 +792,8 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. close_tab: the person closes the tab the app opened last, and is back at the one it was opened from; with only the app's first tab, it fails with not_actionable. offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "close_tab", "offline", "online"]
     },
     "AppLifecycleParams": {
       "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
@@ -872,9 +934,9 @@
       "required": ["session", "intent"],
       "properties": {
         "session": { "type": "string" },
-        "intent": { "enum": ["tap", "type", "choose", "scroll", "hover", "press", "upload", "drag"] },
+        "intent": { "description": "check and uncheck set a checkbox, a switch or the like: they press it only if it is not as asked, and fail with not_actionable if it is still not once the app has settled. check also picks a radio button; nothing unchecks one. A press checks a box that is partly checked, so uncheck fails on one without pressing it.", "enum": ["tap", "type", "choose", "scroll", "hover", "press", "upload", "drag", "check", "uncheck"] },
         "locator": { "description": "What to act on. Every intent needs it but press, whose key then goes to whatever has the focus. For upload it is what a person presses to pick files: a file input, or whatever else opens the same dialog.", "$ref": "#/$defs/Locator" },
-        "text": { "description": "What to type, or the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
+        "text": { "description": "What to type. A date or time input takes what its value would be, whatever order it shows the parts in: 2026-12-31, 14:30, 2026-12-31T14:30, 2026-12 or 2026-W53. Any other text fails there with invalid_params, but for none, which empties it. For choose, the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
         "key": { "description": "What press presses: a character, such as a, or the name that KeyboardEvent.key has for a key, such as Escape, Enter, Tab or ArrowDown. Modifiers go before it, each with a +, as in Shift+Tab: Shift, Control, Alt, Meta, and ControlOrMeta, which is Meta on macOS and Control elsewhere. Space is the space bar. A letter after Shift is its capital, and any other character is itself: name !, and not Shift+1. A name that is no key fails with invalid_params. With locator, that element has to have the focus, or be one that text is typed into, which is pressed first to give it the focus.", "type": "string", "minLength": 1 },
         "files": { "description": "The files that upload picks, by their paths from the root of the repository, with / between the parts. An absolute path works too. A file that is not there, or is outside the repository, fails with invalid_params.", "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
         "to": { "description": "Where drag lets go of what locator finds: the middle of this element. Both have to fit in the viewport at once.", "$ref": "#/$defs/Locator" },
@@ -891,6 +953,17 @@
       ],
       "additionalProperties": false
     },
+    "Download": {
+      "description": "A file the browser saved for the person. name is the one it suggested, bytes its size, and handle reads what is in it (handle.read), for as long as the run lasts. Spul records it on the log stream as {level, text, source, bytes, file}: source is download, text the name and file the blob that holds it. One that failed has level warn, and an error in place of bytes and file. The file itself is not left on disk.",
+      "type": "object",
+      "required": ["name", "bytes", "handle"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "handle": { "$ref": "#/$defs/Handle" }
+      },
+      "additionalProperties": false
+    },
     "ActPerformResult": {
       "type": "object",
       "required": ["outcome", "received_by", "diff"],
@@ -899,7 +972,8 @@
         "received_by": { "type": "string" },
         "diff": { "description": "Cut like tree.get when it would pass max_bytes: a replaced subtree keeps its smaller form and the rest is in handles.", "$ref": "#/$defs/TreeDiff" },
         "bytes": { "type": "integer", "minimum": 0 },
-        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } }
+        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } },
+        "downloads": { "description": "The files that the browser saved because of the action, in the order they were complete. Absent if there were none. The action waits for a file that a link of the page or a navigation started to download, but not for one of a link in a frame or of another tab. One that failed is not here.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Download" } }
       },
       "additionalProperties": false
     },
@@ -926,8 +1000,9 @@
       "additionalProperties": false
     },
     "AssertStateParams": {
+      "description": "Reads the settled app once and checks it. With a locator, expect is about the one element it finds, or, with count, about how many it finds. Without one, expect is url, about the page.",
       "type": "object",
-      "required": ["session", "locator", "expect"],
+      "required": ["session", "expect"],
       "properties": {
         "session": { "type": "string" },
         "locator": { "$ref": "#/$defs/Locator" },
@@ -937,11 +1012,20 @@
             "visible": { "type": "boolean" },
             "enabled": { "type": "boolean" },
             "value": { "type": "string" },
-            "name": { "type": "string" }
+            "name": { "type": "string" },
+            "checked": { "description": "Whether a checkbox, radio button, switch or the like is ticked. One that is partly ticked is neither. An element of a role that is never ticked fails either way.", "type": "boolean" },
+            "selected": { "description": "Whether an option, tab, row or the like is selected. An element of a role that is never selected fails either way.", "type": "boolean" },
+            "current": { "description": "Whether the element says that it is the current one of its set (aria-current), such as the link to the page that is open.", "type": "boolean" },
+            "count": { "description": "How many elements the locator finds that are not hidden. Several are not ambiguous here. It goes alone.", "type": "integer", "minimum": 0 },
+            "url": { "description": "The page's address, where * matches any run of characters. One that starts with / is compared with what comes after the origin: the path, query and fragment. It goes alone, without a locator.", "type": "string", "minLength": 1 }
           },
+          "dependentSchemas": { "count": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
           "additionalProperties": false
         }
       },
+      "if": { "properties": { "expect": { "required": ["url"] } } },
+      "then": { "properties": { "locator": false } },
+      "else": { "required": ["locator"] },
       "additionalProperties": false
     },
     "AssertHistoryParams": {
@@ -1005,6 +1089,54 @@
         "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } },
         "next_seq": { "type": "integer", "minimum": 0 }
       },
+      "additionalProperties": false
+    },
+    "RequestListParams": {
+      "description": "Lists the HTTP requests of a run so far, each once, in the order they were sent: those of the app's page, of its services, and of http.send. With url or method, only the ones that match both. See \"What the app sent\" in spec/agents.md.",
+      "type": "object",
+      "required": ["run"],
+      "properties": {
+        "run": { "type": "string" },
+        "url": { "description": "The request's whole URL, where * matches any run of characters.", "$ref": "world.schema.json#/$defs/UrlGlob" },
+        "method": { "description": "Compared without regard to case.", "type": "string", "minLength": 1 },
+        "max_bytes": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "RequestListResult": {
+      "description": "The requests. When they do not all fit max_bytes, handles read the rest.",
+      "type": "object",
+      "required": ["requests", "bytes", "handles"],
+      "properties": {
+        "requests": { "type": "array", "items": { "$ref": "#/$defs/SentRequest" } },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } }
+      },
+      "additionalProperties": false
+    },
+    "SentRequest": {
+      "description": "One request the app sent, and how it ended. Each hop of a redirect is a request of its own. seq is its first event's, and process where it came from (timeline Process), such as service:orders or browser. phase is the last step the run has of it: request when nothing has answered it yet. What it sent is in json when that is a JSON object or array, and in text when it is other text. handle reads it, in base64 (handle.read), when it is not text or is longer than half of max_bytes. With none of them it sent no body, or unread says that Spul could not tell.",
+      "type": "object",
+      "required": ["seq", "method", "url", "phase"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "process": { "$ref": "timeline.schema.json#/$defs/Process" },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "phase": { "enum": ["request", "response", "error", "refused"] },
+        "status": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "answered_by": { "$ref": "timeline.schema.json#/$defs/AnsweredBy" },
+        "json": { "type": ["object", "array"] },
+        "text": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/Handle" },
+        "unread": { "description": "The request may have sent a body, and the run does not have it.", "const": true }
+      },
+      "allOf": [
+        { "not": { "required": ["json", "text"] } },
+        { "not": { "required": ["json", "handle"] } },
+        { "not": { "required": ["text", "handle"] } },
+        { "if": { "required": ["unread"] }, "then": { "not": { "anyOf": [{ "required": ["json"] }, { "required": ["text"] }, { "required": ["handle"] }] } } }
+      ],
       "additionalProperties": false
     },
     "BuildRunParams": {
@@ -1143,7 +1275,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis database, template names the file with its keys that restore puts back instead.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a database of any other engine than Postgres, template names the file with what it held, which restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {
@@ -1368,7 +1500,7 @@
       "additionalProperties": false
     },
     "HandleReadResult": {
-      "description": "The part: value is what the cut reply left out at that place, in the shape it would have had there (a Node for a subtree, an array of events, of run items or of findings). Cut again to fit max_bytes, it lists handles of its own. A handle to stored bytes, such as a frame's image, reads them whole: value is the bytes in base64 and media_type is their format (image/png for a frame). Bytes are never cut; ones that do not fit max_bytes fail with invalid_params, whose next call has room for them.",
+      "description": "The part: value is what the cut reply left out at that place, in the shape it would have had there (a Node for a subtree, an array of events, of run items or of findings). Cut again to fit max_bytes, it lists handles of its own. A handle to stored bytes, such as a frame's image or a download, reads them whole: value is the bytes in base64 and media_type is their format (image/png for a frame, application/octet-stream for a download). Bytes are never cut; ones that do not fit max_bytes fail with invalid_params, whose next call has room for them.",
       "type": "object",
       "required": ["value", "bytes", "handles"],
       "properties": {

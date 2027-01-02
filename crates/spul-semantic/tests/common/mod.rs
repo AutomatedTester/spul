@@ -35,6 +35,15 @@ pub fn by(role: &str, name: &str) -> Locator {
     }
 }
 
+/// By a part of its name.
+pub fn part(role: &str, contains: &str) -> Locator {
+    Locator {
+        role: Some(role.into()),
+        contains: Some(contains.into()),
+        ..Locator::default()
+    }
+}
+
 pub fn role(role: &str) -> Locator {
     Locator {
         role: Some(role.into()),
