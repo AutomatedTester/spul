@@ -355,8 +355,27 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
     if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
         return;
     }
-    for place in ["position: fixed", "position: absolute"] {
-        let Some(page) = Page::open(&edge(place)).await else {
+    // The page around a frame scrolls for what is dragged in it, and hears
+    // nothing of the mouse.
+    let inside = edge("position: absolute")
+        .replace("<p role=log id=log></p>", "")
+        .replace("log.text", "parent.log.text")
+        .replace("3000px", "1500px")
+        .replace(
+            "<script>",
+            "<script>root.style.height = `${parent.innerHeight}px`;",
+        );
+    let framed = format!(
+        "<!doctype html><title>Around</title><style>body {{ margin: 0 }}</style>
+         <iframe style='border: 0; width: 400px; height: 1500px; display: block' srcdoc=\"{inside}\">
+         </iframe><p role=log id=log></p>"
+    );
+    for (place, html) in [
+        ("fixed", edge("position: fixed")),
+        ("absolute", edge("position: absolute")),
+        ("in a frame", framed),
+    ] {
+        let Some(page) = Page::open(&html).await else {
             return;
         };
         page.act(drag(by("button", "Item"), by("button", "Bin")))
