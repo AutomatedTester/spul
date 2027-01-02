@@ -33,6 +33,7 @@ var __spulIdle = (() => {
     MOVING_MS: () => MOVING_MS,
     PRELOAD_FRAMES: () => PRELOAD_FRAMES,
     RUN_FRAMES: () => RUN_FRAMES,
+    SCROLL_LOST_FRAMES: () => SCROLL_LOST_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
     SETTING_OFF_MS: () => SETTING_OFF_MS,
     STREAM_MS: () => STREAM_MS,
@@ -1589,6 +1590,7 @@ var __spulIdle = (() => {
   var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
+  var SCROLL_LOST_FRAMES = 60;
   var DOWNLOAD = "download";
   function isGecko(win) {
     return win.CSS?.supports?.("-moz-appearance", "none") === true;
@@ -2159,7 +2161,11 @@ var __spulIdle = (() => {
     const newPress = trackDrags(page, probeGlobal(win), tracker, () => letGo(), setTimeout, endless);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
-    const quietEnds = isGecko(win);
+    const quiet = isGecko(win) ? SCROLL_QUIET_FRAMES : SCROLL_LOST_FRAMES;
+    let dragged = false;
+    win.addEventListener("dragover", (e) => dragged = e?.isTrusted === true, capture);
+    for (const type of ["drop", "dragend", "dragleave", "pointerdown", "pointermove", "wheel", "keydown"])
+      win.addEventListener(type, () => dragged = false, capture);
     let scroll;
     const endScroll = () => {
       scroll?.end();
@@ -2167,7 +2173,7 @@ var __spulIdle = (() => {
     };
     const watchScroll = (held2) => {
       if (scroll !== held2) return;
-      if (++held2.frames >= SCROLL_QUIET_FRAMES) endScroll();
+      if (++held2.frames >= quiet) endScroll();
       else later(() => watchScroll(held2));
     };
     win.addEventListener(
@@ -2177,9 +2183,10 @@ var __spulIdle = (() => {
           scroll.frames = 0;
           return;
         }
+        if (dragged) return;
         const held2 = { end: tracker.begin("scroll"), frames: 0 };
         scroll = held2;
-        if (quietEnds) later(() => watchScroll(held2));
+        later(() => watchScroll(held2));
       },
       capture
     );
