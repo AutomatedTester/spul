@@ -349,12 +349,21 @@ async fn a_wheel_over_a_frame_scrolls_the_page(frame: &'static str) {
     let Some(browser) = launch().await else {
         return;
     };
-    // The page's scroll offset once it has moved, or after two seconds if
-    // it never does.
+    // The page's scroll offset once it has moved. If it never does, what there
+    // is to say of the wheel after two seconds.
     within(browser.add_preload_script(
-        "(send) => { globalThis.__spulProbe = { call: () => scrollY > 0 ? scrollY : \
-         new Promise((r) => { addEventListener('scroll', () => r(scrollY), {once: true}); \
-         setTimeout(() => r(scrollY), 2000); }) } }",
+        "(send) => { const began = Date.now(), seen = []; \
+         const note = (what) => seen.push(`${what} at ${Date.now() - began} ms`); \
+         addEventListener('load', () => note('load')); \
+         addEventListener('wheel', () => \
+           top === window ? note('wheel') : top.postMessage('wheel in the frame', '*'), {passive: true}); \
+         addEventListener('message', (e) => note(e.data)); \
+         addEventListener('scroll', () => note(`scroll to ${scrollY}`)); \
+         requestAnimationFrame(() => note('first frame')); \
+         globalThis.__spulProbe = { call: () => scrollY > 0 ? scrollY : new Promise((r) => { \
+           note('asked'); addEventListener('scroll', () => r(scrollY), {once: true}); \
+           setTimeout(() => r(scrollY || [...seen, `${document.scrollingElement.scrollHeight} px high`, \
+             document.visibilityState].join(', ')), 2000); }) } }",
     ))
     .await
     .unwrap();
@@ -376,7 +385,7 @@ async fn a_wheel_over_a_frame_scrolls_the_page(frame: &'static str) {
         .unwrap();
     assert!(
         scrolled.as_f64().is_some_and(|y| y > 0.0),
-        "the page did not scroll: scrollY {scrolled}"
+        "the page did not scroll: {scrolled}"
     );
     within(browser.close()).await.unwrap();
 }
