@@ -4194,7 +4194,7 @@ async fn snapshots_in_front_of_services_are_refused() {
         json!({"name": "a", "setup": "a", "inputs": "0"}),
     );
     let error = saved.await.unwrap_err();
-    assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
+    assert_eq!(error.data.kind, ErrorKind::InvalidParams, "{error:?}");
     let restored = api.call(Method::SnapshotRestore, json!({"id": "0"}));
     let error = restored.await.unwrap_err();
     assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
@@ -4401,6 +4401,7 @@ async fn a_fork_s_page_and_its_services_leave_the_test_s_tape_alone() {
         fork: Some(ForkPoint {
             run: "r-parent".into(),
             seq: 3,
+            snapshot: None,
         }),
         dep_hash: None,
         client: SessionClient::Browser,

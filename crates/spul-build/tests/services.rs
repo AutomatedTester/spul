@@ -568,3 +568,43 @@ fn the_tapes_of_a_repository_without_packages_are_not_a_services_code() {
     write("tapes/reader.go", "package tapes");
     assert_ne!(code(), before);
 }
+
+#[test]
+fn a_snapshot_of_a_slice_is_another_once_its_services_or_its_check_change() {
+    use spul_protocol::{protocol::SessionClient, world::World};
+    let toml = TOML.replace(
+        "[world]\n",
+        "[world.snapshots.in]\nsetup = \"snap/in.ts\"\ncheck = \"snap/check.ts\"\n\n[world]\n",
+    );
+    let id = |slice: Option<&str>, client, edit: Option<(&str, &str)>| {
+        let dir = repo();
+        write(dir.path(), "spul.toml", &toml);
+        write(dir.path(), "snap/in.ts", "export default 1;\n");
+        write(dir.path(), "snap/check.ts", "export default 1;\n");
+        if let Some((path, text)) = edit {
+            write(dir.path(), path, text);
+        }
+        let driver = Driver::new(dir.path()).with_adapter(Fake(dir.path().to_path_buf(), "1"));
+        let key = driver.snapshot_key("in", &World::default(), slice, client);
+        key.unwrap().id()
+    };
+    let (browser, none) = (SessionClient::Browser, SessionClient::None);
+    let all = id(Some("all"), browser, None);
+    assert_eq!(all, id(Some("all"), browser, None));
+    let pricing = Some(("pricing/app.py", "# changed"));
+    let others = [
+        id(Some("all"), none, None),
+        id(Some("cart"), browser, None),
+        id(None, browser, None),
+        id(Some("all"), browser, pricing),
+        id(Some("all"), browser, Some(("snap/in.ts", "// changed"))),
+        id(Some("all"), browser, Some(("snap/check.ts", "// changed"))),
+    ];
+    for (i, other) in others.iter().enumerate() {
+        assert_ne!(all, *other, "{i}");
+    }
+    // What does not run in the session is no part of it.
+    let cart = id(Some("cart"), browser, None);
+    assert_eq!(cart, id(Some("cart"), browser, pricing));
+    assert_eq!(id(None, browser, None), id(None, browser, pricing));
+}

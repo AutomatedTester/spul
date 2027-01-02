@@ -324,7 +324,8 @@ async fn a_fork_replays_the_run_s_actions_up_to_its_point() {
         started.last().unwrap().fork,
         Some(ForkPoint {
             run: run.clone(),
-            seq: 3
+            seq: 3,
+            snapshot: Some(snapshot_id()),
         })
     );
 }

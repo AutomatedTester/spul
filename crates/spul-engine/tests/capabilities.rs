@@ -199,6 +199,7 @@ fn fork(test: &str, capabilities: &[Capability]) -> Session {
         fork: Some(ForkPoint {
             run: "r-parent".into(),
             seq: 3,
+            snapshot: None,
         }),
         dep_hash: None,
         client: spul_protocol::protocol::SessionClient::Browser,
