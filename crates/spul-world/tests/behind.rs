@@ -27,7 +27,8 @@ use tokio::{
 
 /// A service that answers with the request it was sent. `/slow` takes its
 /// time, `/cut` closes the connection, `/never` never answers and `/away`
-/// redirects.
+/// redirects. `/remember` sets a cookie for an hour of the clock the gate
+/// starts at, 1 January 1970, and `/forget` one that is over.
 async fn echo() -> u16 {
     echo_to(Arc::default()).await
 }
@@ -75,6 +76,14 @@ async fn echo_to(heard: Arc<Mutex<Vec<String>>>) -> u16 {
                     "/away" => ("302 Found", "location: /home\r\n"),
                     "/lead" => ("302 Found", "location: /never?led\r\n"),
                     "/" => ("200 OK", "set-cookie: who=sam; HttpOnly\r\n"),
+                    "/remember" => (
+                        "200 OK",
+                        "set-cookie: sid=ada; Path=/; Expires=Thu, 01 Jan 1970 01:00:00 GMT\r\n",
+                    ),
+                    "/forget" => (
+                        "200 OK",
+                        "set-cookie: sid=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n",
+                    ),
                     _ => ("200 OK", ""),
                 };
                 let reply = format!(
@@ -133,9 +142,11 @@ async fn behind_with(
             services: BTreeMap::from([
                 ("cart".into(), service(port, true)),
                 ("pricing".into(), service(1, false)),
+                ("clockless".into(), service(port, true)),
             ]),
             code: (mode == Mode::Record).then(|| "sha256:c0de".into()),
             now_ms: Some(0.0),
+            real_time: ["clockless".to_owned()].into(),
             outside: None,
         },
         observer,
@@ -233,6 +244,61 @@ async fn the_page_s_requests_reach_the_service_they_name_as_it_sent_them() {
     assert_eq!(report.tool_errors, Vec::<String>::new());
     let refused = |h: &&spul_world::network::Handled| h.verdict == Verdict::Refused;
     assert_eq!(report.handled.iter().filter(refused).count(), 0);
+}
+
+#[tokio::test]
+async fn a_cookie_lasts_until_its_service_s_clock_says_it_is_over() {
+    let Some(b) = behind(json!({})).await else {
+        return;
+    };
+    let after = |path| format!("fetch('{path}').then(() => fetch('/home')).then(r => r.text())");
+    let signed_in = |got: &Value| {
+        let head = got["head"].as_str().unwrap().to_ascii_lowercase();
+        let cookies = head.lines().find_map(|l| l.strip_prefix("cookie: "));
+        cookies.is_some_and(|c| c.split("; ").any(|c| c == "sid=ada"))
+    };
+    let got = b.eval(&after("/remember")).await;
+    assert!(signed_in(&got), "{got}");
+    let got = b.eval(&after("/forget")).await;
+    assert!(!signed_in(&got), "{got}");
+
+    // The same answer once its hour has gone by on that clock.
+    b.gate.set_now(3_600_000.0);
+    let got = b.eval(&after("/remember")).await;
+    assert!(!signed_in(&got), "{got}");
+    b.interceptor.stop().await;
+}
+
+#[tokio::test]
+async fn a_tape_has_how_long_a_cookie_lasts_as_no_clock_is_there_to_say_it_later() {
+    let Some(b) = recorded(json!({})).await else {
+        return;
+    };
+    b.eval("fetch('/remember').then(r => r.text())").await;
+    b.interceptor.stop().await;
+    let taped = b.gate.take_recorded().unwrap();
+    let headers = taped.entries.last().unwrap().response.headers.clone();
+    let set = json!(headers.unwrap()["set-cookie"]);
+    let set = set.as_str().unwrap();
+    assert!(set.ends_with("01:00:00 GMT; Max-Age=3600"), "{set}");
+}
+
+#[tokio::test]
+async fn a_service_with_no_probe_dates_its_cookies_by_real_time() {
+    let Some(b) = behind(json!({})).await else {
+        return;
+    };
+    within(navigate(
+        b.browser.bidi(),
+        b.browser.context(),
+        "http://clockless/",
+    ))
+    .await;
+    let got = b
+        .eval("fetch('/remember').then(() => fetch('/home')).then(r => r.text())")
+        .await;
+    assert!(!got.to_string().contains("sid=ada"), "{got}");
+    b.interceptor.stop().await;
 }
 
 #[tokio::test]
