@@ -5,8 +5,7 @@ file's path, its class and its own, with dots between."""
 import os
 import re
 
-# What a test starts is its own, and runs all its tests.
-PICK = re.compile(os.environ.pop("SPUL_PICK"))
+PICK = re.compile(os.environ["SPUL_PICK"])
 
 
 def name_of(nodeid):
@@ -17,6 +16,9 @@ def name_of(nodeid):
 
 
 def pytest_collection_modifyitems(config, items):
+    # What a test starts is its own, and runs all its tests. Not sooner: with
+    # pytest-xdist the processes that collect have it from one that does not.
+    os.environ.pop("SPUL_PICK", None)
     kept = [item for item in items if PICK.search(name_of(item.nodeid))]
     others = [item for item in items if item not in kept]
     if others:

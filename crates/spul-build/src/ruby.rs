@@ -31,7 +31,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
-use crate::pick::Pick;
+use crate::pick::{covers_too_little, Language, Pick};
 use crate::world::normalize;
 use crate::{files, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
@@ -168,6 +168,10 @@ impl BuildAdapter for Ruby {
         let projects = self.projects()?;
         let place = |p: &Project| (p.target(), normalize(&p.dir));
         Ok(projects.iter().map(place).collect())
+    }
+
+    fn language(&self) -> Language {
+        Language::Ruby
     }
 
     fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
@@ -619,7 +623,9 @@ impl Ruby {
         // do not say it.
         let whole = if picked.is_some()
             && reported.ran > 0
-            && (reported.items.is_empty() || reported.finished == reported.ran)
+            && (reported.items.is_empty()
+                || reported.finished == reported.ran
+                    && (out.status.success() || covers_too_little(&out)))
         {
             // That none has the name, or how much of the code they cover.
             None

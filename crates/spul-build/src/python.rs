@@ -23,6 +23,7 @@
 //!   `pyproject.toml`) that does not require pytest is tested with
 //!   `manage.py test`. Each test case is one item.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
-use crate::pick::Pick;
+use crate::pick::{covers_too_little, Language, Pick};
 use crate::world::normalize as lexical;
 use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
@@ -186,6 +187,10 @@ impl BuildAdapter for Python {
         let projects = self.projects()?;
         let place = |p: &Project| (format!("{PREFIX}{}", p.name), lexical(&p.dir));
         Ok(projects.iter().map(place).collect())
+    }
+
+    fn language(&self) -> Language {
+        Language::Python
     }
 
     fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
@@ -691,12 +696,6 @@ impl Python {
             } else {
                 self.pytest(p, dep_hash, pick)?
             };
-            if let Some(pick) = pick {
-                // What a run says as a whole, such as how much of the code it
-                // covers, is of all the tests.
-                let tests = found.iter().any(|i| i.name != *t && pick.keeps(i, &p.dir));
-                found.retain(|i| pick.keeps(i, &p.dir) && !(tests && i.name == *t));
-            }
             found.sort_by(|a, b| a.name.cmp(&b.name));
             items.extend(found);
         }
@@ -761,7 +760,7 @@ impl Python {
         if out.status.code() == Some(5) {
             return Ok(Vec::new());
         }
-        reported(p, &report, &out)
+        reported(p, &report, &out, pick)
     }
 
     /// The project's tests as Django runs them, with the project's own test
@@ -803,7 +802,7 @@ impl Python {
                 p.dir.display()
             )));
         }
-        reported(p, &report, &out)
+        reported(p, &report, &out, pick)
     }
 }
 
@@ -826,23 +825,43 @@ fn from(dir: &Path, file: &Path) -> PathBuf {
 }
 
 /// The items a run of `p`'s tests reported, and one for the project when the
-/// run failed and no test says so.
-fn reported(p: &Project, report: &Path, out: &Output) -> ToolResult<Vec<RunItem>> {
+/// run failed and no test says so. With a `pick`, only what it is for, and that they
+/// cover too little of the code is no failure.
+fn reported(
+    p: &Project,
+    report: &Path,
+    out: &Output,
+    pick: Option<&Pick>,
+) -> ToolResult<Vec<RunItem>> {
     let xml = std::fs::read_to_string(report).unwrap_or_default();
+    // pytest gives a file that did not load no class.
+    let unloaded = RefCell::new(BTreeSet::new());
     let mut found = if xml.trim().is_empty() {
         Vec::new()
     } else {
         junit::parse_named(&xml, |case| match case.class {
             Some(class) if !class.is_empty() => format!("{}::{class}.{}", p.name, case.name),
-            _ => format!("{}::{}", p.name, case.name),
+            _ => {
+                let name = format!("{}::{}", p.name, case.name);
+                unloaded.borrow_mut().insert(name.clone());
+                name
+            }
         })?
     };
-    if !out.status.success() && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
+    let failed = !out.status.success() && !(pick.is_some() && covers_too_little(out));
+    if failed && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
         found.push(item(
             &format!("{PREFIX}{}", p.name),
             ItemOutcome::Fail,
             Some(failure(out)),
         ));
+    }
+    if let Some(pick) = pick {
+        let unloaded = unloaded.into_inner();
+        found.retain(|i| {
+            let whole = i.outcome == ItemOutcome::Fail && unloaded.contains(&i.name);
+            pick.keeps(i, &p.dir) || whole && pick.can_be_in(&i.name)
+        });
     }
     Ok(found)
 }

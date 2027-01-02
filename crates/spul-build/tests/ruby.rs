@@ -521,7 +521,7 @@ fn a_picked_run_that_fails_outside_its_tests_fails() {
     let ruby = installed(t.path());
     let adds = "cart::CartTest#test_adds";
     let of = |said: &str| {
-        let ends = format!("{CART_TEST}\nMinitest.after_run {{ puts \"{said}\"; exit! 1 }}\n");
+        let ends = format!("{CART_TEST}\nMinitest.after_run {{ warn \"{said}\"; exit! 1 }}\n");
         write(t.path(), "cart/test/cart_test.rb", &ends);
         picked(&ruby, t.path(), &[], Names::Containing(adds.into()))
     };

@@ -95,6 +95,20 @@ impl Pick {
         self.names.fit(&item.name)
     }
 
+    /// Whether the run is for what `module` can have, a file of Python that
+    /// did not load: any test, but for one whose whole name is of another.
+    pub(crate) fn can_be_in(&self, module: &str) -> bool {
+        let has = |name: &str| {
+            let rest = name.strip_prefix(module);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+        };
+        match &self.names {
+            Names::Any => true,
+            Names::Containing(text) => !text.contains("::") || has(text),
+            Names::Exactly(names) => names.iter().any(|n| has(n)),
+        }
+    }
+
     /// Whether `found`, of a target in `dir`, has a test for each name it is
     /// for, or for the part of one.
     pub(crate) fn is_found(&self, found: &[RunItem], dir: &Path) -> bool {
