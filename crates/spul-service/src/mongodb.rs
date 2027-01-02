@@ -417,6 +417,9 @@ fn program() -> ToolResult<PathBuf> {
         .map_err(|e| internal(format!("SPUL_MONGOD {}: {e}", program.display())))
 }
 
+#[cfg(all(test, unix))]
+mod tests_unix;
+
 #[cfg(test)]
 mod tests {
     use super::*;

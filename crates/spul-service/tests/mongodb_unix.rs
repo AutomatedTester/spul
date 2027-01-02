@@ -16,6 +16,11 @@ use spul_service::{databases::Databases, mongodb, Recipe};
 fn mongod() -> Option<PathBuf> {
     let given = std::env::var_os("SPUL_MONGOD").filter(|v| !v.is_empty());
     let program = given.map_or_else(|| "mongod".into(), PathBuf::from);
+    // The script runs it from another directory.
+    let program = match program.components().count() {
+        1 => program,
+        _ => std::path::absolute(program).unwrap(),
+    };
     if Command::new(&program).arg("--version").output().is_ok() {
         return Some(program);
     }
@@ -31,11 +36,12 @@ fn dies_once(mongod: &Path, dir: &Path, dies: u32) -> PathBuf {
     let script = format!(
         r#"#!/bin/sh
 cd '{dir}' || exit 1
-echo start >> starts
+if [ -e "$2/left" ]; then echo 'start on what one left' >> starts; else echo start >> starts; fi
 if [ "$(wc -l < starts)" -ne {dies} ]; then exec '{mongod}' "$@"; fi
 '{mongod}' --dbpath "$2" --port 0 --bind_ip 127.0.0.1 --nounixsocket \
   --replSet spul --pidfilepath '{dir}/pid' |
   {{ grep -m1 'Waiting for connections'; kill -9 "$(cat pid)"; }}
+touch "$2/left"
 exit 1
 "#,
         dir = dir.display(),
@@ -47,8 +53,8 @@ exit 1
     program
 }
 
-/// What a server that died left is not for the next: MongoDB 8 crashes on the
-/// data of a replica set that was never made.
+/// What a server that died left is not for the next. MongoDB 8 and 9 crash on
+/// what was a copy of the data that databases were built in.
 #[tokio::test]
 async fn a_server_that_dies_as_it_starts_is_started_again_on_data_of_its_own() {
     let Some(mongod) = mongod() else { return };
@@ -65,7 +71,7 @@ async fn a_server_that_dies_as_it_starts_is_started_again_on_data_of_its_own() {
         let server = databases.serve(&mongodb::Engine, &from).await;
         let server = server.unwrap_or_else(|e| panic!("start {dies} died: {e}"));
         let starts = std::fs::read_to_string(dir.path().join("starts")).unwrap();
-        assert_eq!(starts.lines().count(), 4);
+        assert_eq!(starts, "start\n".repeat(4));
         server.stop().await.unwrap();
     }
 }
