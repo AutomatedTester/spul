@@ -30,6 +30,8 @@ env = ["SPUL_BIN"]
 # Its tests lay out the packages from these, and check that the program looks
 # where they put its files, and that what the READMEs say to run is one thing.
 [build.targets."npm:@spul/packaging"]
+# The tests it writes import the client; its own do not.
+world = false
 inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", ".agents/skills/spul-set-up-ci", "crates/spul-engine/src/slice.rs", ".github/workflows/release.yml"]
 
 # The e2e suite drives the live view through the spul binary: its mock
@@ -470,9 +472,10 @@ snapshot = "chose-checkout-fail"
 #
 # The build graph hashes each snapshot's setup module and what it imports,
 # each fixture file and the table itself. A target whose tests run in the
-# world says so with `world = true` in its [build.targets."…"] entry above
-# (such as npm:@spul/e2e's), and then reruns when any of those it can use
-# changes.
+# world reruns when any of those it can use changes. Spul tells by itself that
+# tests do which import its client by name. Those here import it by path, so
+# they say so with `world = true` in their [build.targets."…"] entry above
+# (such as npm:@spul/e2e's).
 #
 # [[world.overrides]]                  # later overrides win field by field
 # tests = "@spul/e2e::network log*"
