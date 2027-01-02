@@ -95,9 +95,13 @@ var __spulClock = (() => {
   }
   var EARLY_MS = 50;
   function scripted() {
-    const stack = new Error().stack;
-    const frames = typeof stack === "string" ? stack.split("\n").filter((l) => l && !/^\w*Error/.test(l)) : [];
-    return frames.length > 2;
+    const { stack } = new Error();
+    return typeof stack === "string" && calledByScript(stack);
+  }
+  function calledByScript(stack) {
+    const frames = stack.split("\n").filter((l) => l && !/^\w*Error/.test(l));
+    const earlier = frames.findIndex((l) => /^[^@]*\*/.test(l));
+    return (earlier < 0 ? frames.length : earlier) > 2;
   }
   function holdRefresh(win, setTimer, realNow) {
     const { navigation, location } = win;
@@ -119,7 +123,7 @@ var __spulClock = (() => {
       setTimer(() => target === location.href ? location.reload() : location.replace(target), first.ms);
     };
     navigation.addEventListener("navigate", (e) => {
-      if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+      if (!held || !e.cancelable || e.userInitiated || e.sourceElement || scripted()) return;
       if (e.destination.url !== held.target || realNow() < held.from) return;
       held = void 0;
       e.preventDefault();
