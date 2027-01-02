@@ -2093,7 +2093,7 @@ var __spulIdle = (() => {
         answered();
       });
       probeGlobal(win).ask = ask;
-      onMessage(win, "spulAsk", (page) => ask(() => page.postMessage?.(ANSWER, "*")));
+      onMessage(win, "spulAsk", (page2) => ask(() => page2.postMessage?.(ANSWER, "*")));
       trackAddedFrames(win, tracker, later, setTimeout, () => {
       });
     }
@@ -2154,7 +2154,9 @@ var __spulIdle = (() => {
       capture
     );
     for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
-    const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout, () => !isGecko(win) && neverEnds(win));
+    const page = win;
+    const endless = () => !isGecko(win) && neverEnds(page);
+    const newPress = trackDrags(page, probeGlobal(win), tracker, () => letGo(), setTimeout, endless);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);

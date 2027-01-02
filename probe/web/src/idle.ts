@@ -2072,7 +2072,9 @@ function installInputs(
     capture,
   );
   for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
-  const newPress = trackDrags(win as unknown as Window, probeGlobal(win), tracker, () => letGo(), setTimeout, () => !isGecko(win) && neverEnds(win as unknown as Window));
+  const page = win as unknown as Window;
+  const endless = () => !isGecko(win) && neverEnds(page);
+  const newPress = trackDrags(page, probeGlobal(win), tracker, () => letGo(), setTimeout, endless);
   const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
   held("keydown", ["keyup", "pagehide"], "key pressed");
   // A scroll is pending until scrollend. Headless Firefox (no async

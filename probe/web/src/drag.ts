@@ -27,10 +27,11 @@ interface Carried {
 }
 
 /**
- * Whether the browser begins a drag in this window that it never ends. Chrome on
- * a Mac does in a sandboxed frame, and in one with another site anywhere around
- * it, for a tool that drives it: no `dragend` comes, and the frame hears of no input after it, not of
- * a key either. What a page cannot tell to be another site is taken for the same.
+ * Whether the browser begins a drag in this window that it never ends. For a tool
+ * that drives it, Chrome on a Mac does in a sandboxed frame, and in one with
+ * another site anywhere around it: no `dragend` comes, and the frame hears of no
+ * input after it, not of a key either. What a page cannot tell to be another site
+ * is taken for the same.
  */
 export function neverEnds(win: Window): boolean {
   if (!win.navigator?.platform?.startsWith("Mac")) return false;
