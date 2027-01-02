@@ -18,6 +18,11 @@ pub(crate) const PATH_SEPARATOR: char = ':';
 /// What else to say where no Redis is found.
 pub(crate) const NO_REDIS: &str = "";
 
+/// A path as every program may write it: here there is one way.
+pub(crate) fn plain(path: &str) -> String {
+    path.to_owned()
+}
+
 /// What else to start MongoDB with: it would leave a socket in `/tmp`.
 pub(crate) const MONGOD: &[&str] = &["--nounixsocket"];
 

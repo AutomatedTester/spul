@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use spul_protocol::services::DatabaseEngine;
 use spul_protocol::tool::{ToolError, ToolResult};
 
-use crate::{mongodb, mysql, postgres};
+use crate::{mongodb, mysql, postgres, sqlite};
 
 /// A kind of database server.
 #[async_trait]
@@ -58,6 +58,18 @@ pub trait Server: Debug + Send + Sync {
     /// Applies one migration to `database`, in one transaction where the
     /// engine can. After an error the server is thrown away.
     async fn apply(&self, database: &str, migration: &Path) -> ToolResult<()>;
+
+    /// Says what is wrong if the command that was to build `database` left
+    /// none.
+    fn left(&self, _database: &str) -> ToolResult<()> {
+        Ok(())
+    }
+
+    /// What a probe calls `database`, if it knows neither its name nor that
+    /// of the server.
+    fn known_as(&self, _database: &str) -> Option<String> {
+        None
+    }
 
     /// Does what is left once `database` is built, or says what is wrong
     /// with it.
@@ -110,7 +122,7 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
-        DatabaseEngine::Sqlite => Err(ToolError::NotImplemented("SQLite databases")),
+        DatabaseEngine::Sqlite => Ok(&sqlite::Engine),
         DatabaseEngine::Mysql => Ok(&mysql::Engine(mysql::Flavour::Mysql)),
         DatabaseEngine::Mariadb => Ok(&mysql::Engine(mysql::Flavour::Mariadb)),
         DatabaseEngine::Mongodb => Ok(&mongodb::Engine),

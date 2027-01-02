@@ -3,7 +3,8 @@
 //! admit their probes ([`token`]), and starting them until they are ready,
 //! then stopping them ([`run`]), their databases, built once and copied for
 //! each slice ([`databases`]), on what each engine ([`engine`]) starts, such
-//! as a Postgres ([`postgres`]) or a MySQL server ([`mysql`]), the hub their probes connect to ([`hub`]), and the
+//! as a Postgres ([`postgres`]) or a MySQL server ([`mysql`]), or the files of
+//! SQLite ([`sqlite`]), the hub their probes connect to ([`hub`]), and the
 //! receiver of their OpenTelemetry spans ([`otlp`]).
 //!
 //! Not yet: keeping a service running from one session to the next.
@@ -21,6 +22,7 @@ pub mod postgres;
 pub mod redis;
 mod refs;
 pub mod run;
+pub mod sqlite;
 #[cfg_attr(windows, path = "system_windows.rs")]
 #[cfg_attr(not(windows), path = "system_unix.rs")]
 mod system;

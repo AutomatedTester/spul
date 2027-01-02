@@ -2373,6 +2373,7 @@ impl Prepared {
                 let admits = Admits {
                     periodic: p.service.periodic.clone().unwrap_or_default(),
                     workers: p.workers().len(),
+                    dir: p.dir.canonicalize().ok(),
                 };
                 (p.name.clone(), admits)
             })
@@ -2381,7 +2382,7 @@ impl Prepared {
         hub.open(session, hub_clock, connecting);
         let named = redis.iter();
         let named = named.map(|(name, (_, redis))| (redis.address(), name.clone()));
-        hub.name_databases(session, named.collect());
+        hub.name_databases(session, named.chain(databases.known()).collect());
         let probe = ProbeAccess {
             url: url.clone(),
             token: hub.key().sign(session, &Member::start(RUNNER)),

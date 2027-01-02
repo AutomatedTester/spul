@@ -32,6 +32,7 @@ async fn hub() -> (Hub, tokio::sync::mpsc::UnboundedReceiver<HubEvent>, String) 
     let cart = Admits {
         periodic: vec![sweep],
         workers: 2,
+        dir: Some("/srv/cart".into()),
     };
     let services: BTreeMap<String, Admits> = [
         ("cart".to_string(), cart),
@@ -73,6 +74,39 @@ async fn a_query_to_a_redis_server_names_its_database() {
         }
     }
     assert_eq!(named, ["jobs", "shop"]);
+}
+
+/// It gives the path of a SQLite database's file.
+#[tokio::test]
+async fn a_query_to_a_file_names_its_database_or_where_it_is_in_the_service() {
+    let (hub, mut events, url) = hub().await;
+    let names = [("/tmp/a/shop.sqlite3".to_string(), "shop".to_string())];
+    hub.name_databases("s1", names.into());
+    let (mut cart, _) = connect(&url, &hub, "cart", 41).await;
+    let called = [
+        ("/tmp/a/shop.sqlite3", "shop"),
+        ("/tmp/a/shop.sqlite3.jobs", "shop.sqlite3.jobs"),
+        ("/srv/cart/storage/queue.db", "storage/queue.db"),
+        ("/srv/carts/queue.db", "/srv/carts/queue.db"),
+        (":memory:", ":memory:"),
+    ];
+    for (database, _) in called {
+        let body = json!({ "kind": "query", "database": database, "statement": "SELECT 1", "rows": 1, "duration_ms": 1.0 });
+        let origin = json!({ "process": "service:cart" });
+        send(
+            &mut cart,
+            json!({ "type": "record", "origin": origin, "body": body }),
+        )
+        .await;
+    }
+    for (_, name) in called {
+        let database = loop {
+            if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+                break serde_json::to_value(&body).unwrap()["database"].clone();
+            }
+        };
+        assert_eq!(database, name);
+    }
 }
 
 async fn send(probe: &mut Probe, message: Value) {

@@ -104,10 +104,8 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     )));
                 };
                 match database.engine {
-                    DatabaseEngine::Sqlite => {
-                        return Err(ToolError::NotImplemented("SQLite databases"));
-                    }
                     DatabaseEngine::Postgres
+                    | DatabaseEngine::Sqlite
                     | DatabaseEngine::Redis
                     | DatabaseEngine::Mysql
                     | DatabaseEngine::Mariadb => {}
@@ -533,28 +531,29 @@ mod tests {
     }
 
     #[test]
-    fn a_sqlite_database_is_checked_and_said_to_be_missing() {
-        let sqlite = |more: serde_json::Value| {
+    fn a_sqlite_database_is_checked() {
+        let planned = |more: serde_json::Value| {
             let mut database = json!({"engine": "sqlite"});
             let fields = database.as_object_mut().unwrap();
             fields.extend(more.as_object().unwrap().clone());
-            refused(database, json!("jobs"))
+            let config = json!({
+                "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1, "database": "shop"}},
+                "databases": {"shop": database},
+            });
+            let config: ServicesConfig = serde_json::from_value(config).unwrap();
+            plan(&config, None, Path::new("/repo")).map_err(|e| e.to_string())
         };
-        for good in [
-            json!({}),
-            json!({"migrations": "db", "url": "file:{path}", "also": {"QUEUE_URL": "queue"}}),
-        ] {
-            let good = sqlite(good);
-            assert!(good.contains("SQLite databases"), "{good}");
-        }
+        planned(json!({})).unwrap();
+        planned(json!({"migrations": "db", "url": "file:{path}", "also": {"QUEUE_URL": "queue"}}))
+            .unwrap();
         for url in ["file:shop.db", "{path}{path}", "{path}?{mode}"] {
-            let url = sqlite(json!({"url": url}));
+            let url = planned(json!({"url": url})).unwrap_err();
             assert!(url.contains("needs {path} once"), "{url}");
         }
-        let seed = sqlite(json!({"seed": "seed.ts"}));
+        let seed = planned(json!({"seed": "seed.ts"})).unwrap_err();
         assert!(seed.contains("no seed"), "{seed}");
         let migrate = json!({"command": ["m"], "inputs": ["db"]});
-        let both = sqlite(json!({"migrations": "db", "migrate": migrate}));
+        let both = planned(json!({"migrations": "db", "migrate": migrate})).unwrap_err();
         assert!(both.contains("and not both"), "{both}");
     }
 
