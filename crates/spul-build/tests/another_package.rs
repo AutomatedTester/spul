@@ -398,3 +398,30 @@ fn a_build_that_no_test_opens_does_not_run() {
         assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
     }
 }
+
+/// One project that cannot be installed says nothing of the others.
+#[test]
+fn a_project_that_cannot_be_installed_leaves_the_others_to_build() {
+    let web = manifest("apart", &format!("\"build\": \"{BUILD}\""));
+    let dir = repo(&[
+        (
+            "apart/package.json",
+            &web.replace(
+                "\"scripts\"",
+                "\"dependencies\": { \"x\": \"1\" }, \"scripts\"",
+            ),
+        ),
+        ("apart/package-lock.json", "{broken"),
+        ("apart/src/index.html", ""),
+    ]);
+    let report = Driver::for_repo(dir.path())
+        .build(&Default::default())
+        .unwrap();
+    let of = |name: &str| report.items.iter().find(|i| i.name == name).unwrap();
+    assert_eq!(
+        of("npm:apart").outcome,
+        ItemOutcome::ToolError,
+        "{report:?}"
+    );
+    assert_eq!(of("npm:web").outcome, ItemOutcome::Pass, "{report:?}");
+}
