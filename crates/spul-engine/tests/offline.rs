@@ -16,7 +16,7 @@ use spul_protocol::protocol::{Error, ErrorKind, Method};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::Notify,
+    sync::Semaphore,
 };
 
 /// Says whether it is online, a while after it hears so, and asks for its
@@ -54,7 +54,7 @@ const WORKER: &str = "\
 async fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let activated = Arc::new(Notify::new());
+    let activated = Arc::new(Semaphore::new(0));
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
             let activated = activated.clone();
@@ -63,9 +63,9 @@ async fn serve() -> String {
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
                 let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
                 if asked.starts_with("GET /activated") {
-                    activated.notify_one();
+                    activated.add_permits(1);
                 } else if asked.starts_with("GET /active") {
-                    activated.notified().await;
+                    drop(activated.acquire().await);
                 }
                 let (kind, body) = match asked.split(' ').nth(1) {
                     Some("/stock") => ("text/html", "Three"),

@@ -1282,7 +1282,7 @@ impl Tab {
     }
 
     /// Whether a [`reload`](Self::reload) goes past a service worker that
-    /// answers for the page, which could show it without a network.
+    /// would answer for the page, which could show it without a network.
     pub async fn reload_passes_a_worker(&self) -> ToolResult<bool> {
         self.driving().reload_passes_a_worker().await
     }
@@ -2201,10 +2201,14 @@ impl Driving<'_> {
         if self.kind != BrowserKind::Firefox {
             return Ok(false);
         }
+        // One that has not taken this page would still answer for the next.
         let worker = json!({
-            "expression": "!!navigator.serviceWorker?.controller",
+            "expression": "(async () => {
+                const worker = await navigator.serviceWorker?.getRegistration();
+                return !!worker?.active;
+            })()",
             "target": {"context": self.context, "sandbox": "spul-reload"},
-            "awaitPromise": false,
+            "awaitPromise": true,
         });
         let answer = self.bidi.command("script.evaluate", worker).await?;
         Ok(answer["result"]["value"] == true)

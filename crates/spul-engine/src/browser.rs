@@ -2398,6 +2398,8 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
             }
             // For what to say if it does not come.
             let url = tab.address().await?;
+            // No component is mounted afterwards, even if no page comes.
+            *live.mounted.lock().await = None;
             let again = tab.reload().await;
             again.map_err(|e| live.did_not_load(&url, e))?;
             reloaded = Some(url);
