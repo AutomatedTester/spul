@@ -3,19 +3,11 @@
 // ended whatever happens. A tool error, including capability_denied, is a
 // TODO, never a pass or a fail of the app.
 import { test as nodeTest } from "node:test";
-import { SpulClient, SpulError } from "./client.ts";
-import type { ErrorKind, Methods, SessionClient } from "./protocol.ts";
-import { SpulToolError, Session, type Caller } from "./session.ts";
-
-/** Daemon error kinds that are not the app's failure. */
-const TOOL_KINDS: ReadonlySet<ErrorKind> = new Set(["tool_error", "not_implemented", "not_idle", "capability_denied"]);
-
-/** The detail of an error that is Spul's, not the app's, if it is one. */
-export function toolErrorOf(error: unknown): string | undefined {
-  if (error instanceof SpulToolError) return error.message;
-  if (error instanceof SpulError && TOOL_KINDS.has(error.kind)) return `${error.kind}: ${error.message}`;
-  return undefined;
-}
+import { SpulClient } from "./client.ts";
+import { toolErrorOf } from "./errors.ts";
+import type { Methods, SessionClient } from "./protocol.ts";
+import { Session, type Caller } from "./session.ts";
+import { startReady } from "./snapshots.ts";
 
 /** The parts of a test context a promoted test reports through. */
 export interface Reporter {
@@ -46,7 +38,7 @@ export async function runPromoted(
     if (options.test !== undefined) params.test = options.test;
     if (options.client !== undefined) params.client = options.client;
     if (options.depHash !== undefined) params.dep_hash = options.depHash;
-    const session = await Session.start(caller, params);
+    const session = await startReady(() => Session.start(caller, params), { note: (message) => t.diagnostic(message) });
     let failed: { error: unknown } | undefined;
     try {
       await body(session);

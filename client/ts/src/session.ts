@@ -295,7 +295,9 @@ export class Session {
   /** The run and step a forked session started from. */
   readonly from: { run: string; seq: number } | undefined;
   /** The snapshot the session's test starts from, when its world names
-   * one. Not restored means this session only builds it: see saveSnapshot. */
+   * one. Not restored means this session only builds it: see saveSnapshot.
+   * With `check`, it only checks it: see reportSnapshot. startReady does
+   * both. */
   readonly snapshot: SessionSnapshot | undefined;
   readonly app: Scope;
   readonly history: History;
@@ -345,14 +347,21 @@ export class Session {
     return this.caller.call("session.promote", params);
   }
 
-  /** Saves the browser's state as the snapshot this session's test starts
-   * from, under the key session.new gave. */
+  /** Saves the browser's state, and what the session's databases hold, as the
+   * snapshot its test starts from, under the key session.new gave. Services
+   * stop for it, so a session that has any can only end after this. */
   saveSnapshot(): Promise<SnapshotInfo> {
     if (this.snapshot === undefined) {
       return Promise.reject(new Error("this session's test names no snapshot to save"));
     }
     const { name, setup, inputs } = this.snapshot;
     return this.caller.call("snapshot.save", { session: this.id, name, setup, inputs });
+  }
+
+  /** Says how building or checking its snapshot went: it works, or what
+   * failed, in one line. */
+  async reportSnapshot(failed?: string): Promise<void> {
+    await this.caller.call("snapshot.report", failed === undefined ? { session: this.id } : { session: this.id, failed });
   }
 
   /** Presses a key, such as "Escape", "a" or "Shift+Tab", wherever the focus

@@ -14,8 +14,8 @@
 // too. The suite's daemon records when it finds it: it starts the services
 // of the slice each test's world names behind it, and writes the test's
 // tape when its session ends.
-// A slice cannot hold a snapshot's databases yet, so for the test that
-// starts from one the harness runs the services itself.
+// The world of the test that starts from a snapshot names no slice, so for
+// that one the harness runs the services itself.
 //
 // Without SPUL_BIN the suite is skipped. A tool error is reported as a
 // TODO naming it, never as a pass or a fail of the checkout.
@@ -25,8 +25,7 @@ import type { ChildProcess } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { SpulClient, Session, type Caller, type Methods, type SessionSnapshot } from "../../../client/ts/src/index.ts";
+import { SpulClient, Session, startReady, type Methods } from "../../../client/ts/src/index.ts";
 import { onInputs, startDaemon, stopDaemon, suiteDaemon } from "../../../e2e/src/daemon.ts";
 import { evidenceNote, evidenceOf, toolErrorOf } from "../../../e2e/src/outcome.ts";
 import { Checkout } from "./checkout.ts";
@@ -119,24 +118,6 @@ function seedRepo(dir: string, sql: string): void {
   linkRepo(dir, `"${migrations}"`, '"seeded-migrations"');
 }
 
-/** A caller that remembers the snapshot each new session reports. */
-class Watching implements Caller {
-  readonly #inner: Caller;
-  snapshot: SessionSnapshot | undefined;
-  constructor(inner: Caller) {
-    this.#inner = inner;
-  }
-  async call(method: string, params: unknown): Promise<any> {
-    const result = await (this.#inner.call as (m: string, p: unknown) => Promise<any>)(method, params);
-    if (method === "session.new") this.snapshot = result.snapshot;
-    return result;
-  }
-}
-
-/** A snapshot's setup function: builds its browser state in `session`,
- * with the checkout at `base`. */
-export type Setup = (checkout: Checkout, base: string) => Promise<void>;
-
 /** Registers the suite's setup and teardown, and returns how to open the
  * checkout for the running test. */
 export function checkoutSuite(): () => Promise<Checkout> {
@@ -150,12 +131,10 @@ export function checkoutSuite(): () => Promise<Checkout> {
     await stopping?.stop().catch((error: unknown) => console.error("the checkout did not stop:", error));
   };
   let client: SpulClient | undefined;
-  let caller: Watching | undefined;
 
   before(async () => {
     if (skip) return;
     client = await SpulClient.connect(await suiteDaemon(repo, children));
-    caller = new Watching(client);
   });
 
   // Each recorded test gets fresh services, stopped when it ends. Those
@@ -189,20 +168,13 @@ export function checkoutSuite(): () => Promise<Checkout> {
       app = await startApp();
       base = app.url;
     }
-    let session = await Session.start(caller!, options);
-    sessions.push(session);
-    opened = session;
-    const snapshot = caller!.snapshot;
-    if (snapshot && !snapshot.restored) {
-      // This session only builds the snapshot the test starts from: build
-      // it, save it, and start the test's own session restored from it.
-      await (await setupOf(snapshot.setup))(new Checkout(session), base);
-      await caller!.call("snapshot.save", { session: session.id, name: snapshot.name, setup: snapshot.setup, inputs: snapshot.inputs });
-      await session.end();
-      session = await Session.start(caller!, options);
+    const start = async () => {
+      const session = await Session.start(client!, options);
       sessions.push(session);
       opened = session;
-    }
+      return session;
+    };
+    const session = await startReady(start, { root: repo, given: (session) => [new Checkout(session), base] });
     await session.open(base);
     return new Checkout(session);
   };
@@ -336,14 +308,4 @@ export function apiSuite(): ApiSuite {
     },
     compare: (run, baseline) => client!.call("timeline.diverge", { run, baseline }),
   };
-}
-
-/** The setup function a snapshot names: a module relative to the
- * repository's spul.toml, then `#` and its export. */
-async function setupOf(setup: string): Promise<Setup> {
-  const [path, name = "default"] = setup.split("#") as [string, string?];
-  const module = (await import(pathToFileURL(resolve(repo, path)).href)) as Record<string, unknown>;
-  const fn = module[name];
-  if (typeof fn !== "function") throw new Error(`${setup} is not a setup function`);
-  return fn as Setup;
 }

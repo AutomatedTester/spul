@@ -9,7 +9,10 @@ export { Session, Scope, Element, Expectation, SessionExpectation, History, expe
 export type { Caller, Name, Subject } from "./session.ts";
 export { test } from "./test.ts";
 export type { TestBody, TestOptions } from "./test.ts";
-export { promoted, runPromoted, toolErrorOf } from "./promoted.ts";
+export { promoted, runPromoted } from "./promoted.ts";
+export { toolErrorOf } from "./errors.ts";
+export { startReady } from "./snapshots.ts";
+export type { SnapshotOptions } from "./snapshots.ts";
 export type { PromotedOptions, Reporter } from "./promoted.ts";
 export { SavedFile } from "./session.ts";
 export { readAll } from "./handles.ts";

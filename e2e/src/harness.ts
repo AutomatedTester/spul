@@ -31,8 +31,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import type { ChildProcess } from "node:child_process";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { SpulClient, SpulToolError, Session, type Caller } from "../../client/ts/src/index.ts";
+import { SpulClient, Session, startReady, type Caller } from "../../client/ts/src/index.ts";
 import { startServer, type RunningServer } from "../../liveview/src/server.ts";
 import { onInputs, startDaemon, stopDaemon, suiteDaemon } from "./daemon.ts";
 import { LiveView } from "./liveview.ts";
@@ -108,29 +107,6 @@ const openedNow = () => current;
  * world, and its timelines are where `spul ci` and `spul view` look. */
 const repo = resolve(import.meta.dirname, "../..");
 
-/** A snapshot's setup function: builds the state in `session`, with the
- * live view at `base`. */
-type Setup = (session: Session, base: string) => Promise<void>;
-
-/** Builds and saves the snapshot `session` was started to build, then ends
- * the session. A setup that cannot be loaded is a tool error; one that
- * fails is the app's failure, and its session is left to end with the test,
- * after the failure's evidence is read. */
-async function buildSnapshot(session: Session, base: string): Promise<void> {
-  const { name, setup } = session.snapshot!;
-  const [file, exported = "default"] = setup.split("#");
-  const module = (await import(pathToFileURL(join(repo, file!)).href).catch((e: Error) => {
-    throw new SpulToolError(`snapshot ${name}: cannot load ${file}: ${e.message}`);
-  })) as Record<string, unknown>;
-  const build = module[exported];
-  if (typeof build !== "function") {
-    throw new SpulToolError(`snapshot ${name}: ${file} exports no setup function ${exported}`);
-  }
-  await (build as Setup)(session, base);
-  await session.saveSnapshot();
-  await endSessions([session]);
-}
-
 export interface Opened {
   view: LiveView;
   session: Session;
@@ -179,22 +155,24 @@ export function liveViewSuite(): (link?: { run?: string; event?: number }) => Pr
 
   return async (link = {}) => {
     const dir = target === "spul" ? repo : undefined;
+    let failing = false;
     const started = async (): Promise<Session> => {
       const session = await Session.start(caller!, onInputs(sessionOptions()));
       live.add(session);
       running.getStore()?.sessions.push(session);
+      current = { session, dir };
       return session;
     };
-    let session = await started();
-    if (session.snapshot?.restored === false) {
-      current = { session, dir };
-      await buildSnapshot(session, base);
-      session = await started();
-      if (session.snapshot?.restored !== true) {
-        throw new SpulToolError(`snapshot ${session.snapshot?.name} was saved, but the test's session did not start from it`);
-      }
-    }
-    current = { session, dir };
+    const session = await startReady(started, {
+      root: repo,
+      given: (session) => [session, base],
+      // One that failed is left to end with the test, after its evidence is
+      // read.
+      end: async (ending) => {
+        if (!failing) await endSessions([ending]);
+      },
+      note: () => { failing = true; },
+    });
     const params = new URLSearchParams();
     if (link.run) params.set("run", link.run);
     if (link.event !== undefined) params.set("event", String(link.event));
