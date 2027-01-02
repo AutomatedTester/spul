@@ -48,27 +48,13 @@ jobs:
           "$driver" --version
           echo "chrome-path=$chrome" >> "$GITHUB_OUTPUT"
           echo "chromedriver-path=$driver" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # Its tests render pages with React.
-      - run: npm ci
-      - name: "Stage 0: build spul with cargo"
-        run: cargo build --release -p spul
-      - name: "Stage 1: spul tests spul-act in real Chrome"
+      - name: Look at each kind of frame, side by side
         run: |
-          rm -rf target/spul
-          ./target/release/spul test --filter spul-act
+          failed=0
+          for i in 1 2 3 4 5 6; do cargo test -p spul-act --test frames --test drag -- drag zz_kinds --nocapture || failed=1; done
+          exit $failed
         env:
-          SPUL_BIN: ${{ github.workspace }}/target/release/spul
           SPUL_BROWSER: chrome
           SPUL_REQUIRE_BROWSER: "1"
           SPUL_CHROME: ${{ steps.chrome.outputs.chrome-path }}
           SPUL_CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
-      - name: Keep the run's timelines
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spul-timelines-macos-act
-          path: target/spul/timelines
-          retention-days: 7
