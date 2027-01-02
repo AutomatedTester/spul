@@ -261,6 +261,8 @@ fn a_method_command_has_help_from_the_schema() {
 fn the_top_level_help_lists_every_method_command() {
     let out = spul().arg("--help").output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
+    // Apps on a phone cannot be tested yet.
+    assert!(said.starts_with("Build and test web apps\n"), "{said}");
     for command in [
         "session new",
         "timeline diverge",
@@ -581,4 +583,88 @@ fn a_run_cut_to_the_bytes_asked_for_says_that_there_is_more() {
         said.ends_with("\n  not all of it is listed: the daemon cut the rest\n"),
         "{said}"
     );
+}
+
+/// Runs `spul test` with `args` in `dir`, for its exit code and all it says.
+fn test_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let mut command = spul();
+    let out = command.arg("test").args(args).current_dir(dir).output();
+    let out = out.unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (out.status.code(), String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn one_file_one_test_or_what_failed_can_be_run() {
+    let dir = package(r#""test":"node --test""#, "throw new Error(\"torn\");");
+    std::fs::create_dir(dir.path().join("more")).unwrap();
+    let more = "import { test } from \"node:test\";\ntest(\"closes\", () => {});\n\
+                test(\"closes again\", () => {});\n";
+    std::fs::write(dir.path().join("more/more.test.js"), more).unwrap();
+    // The root is found from a directory below it too.
+    std::fs::write(dir.path().join("spul.toml"), "").unwrap();
+    let below = dir.path().join("more");
+
+    let (code, said) = test_in(&below, &["more.test.js"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("2 passed"), "{said}");
+    let (code, said) = test_in(dir.path(), &["--name", "app::closes"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    let (code, said) = test_in(&below, &["../app.test.js", "."]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("2 passed, 1 failed"), "{said}");
+    let (code, said) = test_in(dir.path(), &["--last-failed"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("1 failed") && !said.contains("passed"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_choice_of_no_tests_says_why() {
+    let dir = package(r#""test":"node --test""#, "");
+    let (code, said) = test_in(dir.path(), &["--name", "shuts"]);
+    assert_eq!(code, Some(3), "{said}");
+    let why = "error[no-tests]: no test's name contains \"shuts\"";
+    assert!(said.contains(why), "{said}");
+    let (code, said) = test_in(dir.path(), &["--last-failed"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("no test failed when it last ran"), "{said}");
+    let (code, said) = test_in(dir.path(), &["gone.test.js"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("there is no gone.test.js"), "{said}");
+    let (code, said) = test_in(dir.path(), &["--last-failed", "--affected"]);
+    assert_eq!(code, Some(2), "{said}");
+}
+
+#[test]
+fn a_browser_with_a_window_is_for_a_daemon_of_the_commands_own() {
+    let dir = package(r#""test":"node --test""#, "");
+    let (code, said) = test_in(dir.path(), &["--headed", "--daemon", "ws://127.0.0.1:7777"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("spul up --headed"), "{said}");
+    // There is nothing to slow down for when nobody can see it.
+    let (code, said) = test_in(dir.path(), &["--slow", "100"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("--headed"), "{said}");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_window_on_a_machine_with_no_screen_is_refused_before_any_test_runs() {
+    let dir = package(r#""test":"node --test""#, "");
+    let out = spul()
+        .args(["test", "--headed"])
+        .current_dir(dir.path())
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no screen"), "{said}");
+    assert!(said.contains("xvfb-run"), "{said}");
+    assert!(out.stdout.is_empty(), "{out:?}");
 }

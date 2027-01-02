@@ -23,6 +23,7 @@
 //!   `pyproject.toml`) that does not require pytest is tested with
 //!   `manage.py test`. Each test case is one item.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
+use crate::pick::{covers_too_little, Language, Pick};
+use crate::world::normalize as lexical;
 use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "py:";
@@ -62,6 +65,9 @@ pub const SKIP_ALWAYS: &[&str] = &["__pycache__"];
 
 /// The runner `manage.py test` is given, which reports each test.
 const DJANGO_RUNNER: &str = include_str!("django_runner.py");
+
+/// Has pytest run only the tests of some names.
+const PYTEST_PICK: &str = include_str!("pytest_pick.py");
 
 #[derive(Debug, Clone)]
 pub struct Python {
@@ -174,7 +180,21 @@ impl BuildAdapter for Python {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        self.test_at(targets, None)
+        self.test_at(targets, None, None)
+    }
+
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        let projects = self.projects()?;
+        let place = |p: &Project| (format!("{PREFIX}{}", p.name), lexical(&p.dir));
+        Ok(projects.iter().map(place).collect())
+    }
+
+    fn language(&self) -> Language {
+        Language::Python
+    }
+
+    fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
+        self.test_at(targets, Some(hash), Some(pick))
     }
 
     /// Each node's tests, with `SPUL_DEP_HASH` set to its hash.
@@ -191,7 +211,7 @@ impl BuildAdapter for Python {
 
     fn test_timed_nodes(&self, nodes: &[&[String]], hashes: &[&str]) -> Vec<Timed> {
         one_by_one(nodes, hashes, |targets, hash| {
-            self.test_at(targets, Some(hash))
+            self.test_at(targets, Some(hash), None)
         })
     }
 
@@ -649,9 +669,14 @@ impl Python {
         Ok(())
     }
 
-    /// Runs the named targets' tests; with `dep_hash`, they see it as
-    /// `SPUL_DEP_HASH`.
-    fn test_at(&self, targets: &[String], dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+    /// Runs the named targets' tests, or those that `pick` is for; with
+    /// `dep_hash`, they see it as `SPUL_DEP_HASH`.
+    fn test_at(
+        &self,
+        targets: &[String],
+        dep_hash: Option<&str>,
+        pick: Option<&Pick>,
+    ) -> ToolResult<Vec<RunItem>> {
         let projects = self.projects()?;
         let mut items = Vec::new();
         for t in targets {
@@ -667,9 +692,9 @@ impl Python {
                 Err(NotInstalled::Tool(e)) => return Err(e),
             }
             let mut found = if p.tested_by_django() {
-                self.manage_test(p, dep_hash)?
+                self.manage_test(p, dep_hash, pick)?
             } else {
-                self.pytest(p, dep_hash)?
+                self.pytest(p, dep_hash, pick)?
             };
             found.sort_by(|a, b| a.name.cmp(&b.name));
             items.extend(found);
@@ -703,7 +728,12 @@ impl Python {
         cmd
     }
 
-    fn pytest(&self, p: &Project, dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+    fn pytest(
+        &self,
+        p: &Project,
+        dep_hash: Option<&str>,
+        pick: Option<&Pick>,
+    ) -> ToolResult<Vec<RunItem>> {
         let dir = Scratch::new()?;
         let report = dir.0.join("report.xml");
         let mut cmd = self.in_venv(p, dep_hash);
@@ -713,32 +743,57 @@ impl Python {
         for n in &p.nested {
             cmd.arg(format!("--ignore={}", n.display()));
         }
+        if let Some(pick) = pick {
+            if let Some(pattern) = pick.pattern_to(&p.name, r"(?:\.|$)") {
+                let plugin = dir.0.join("spul_pytest_pick.py");
+                std::fs::write(&plugin, PYTEST_PICK)
+                    .map_err(|e| internal(format!("cannot write {}: {e}", plugin.display())))?;
+                // A file that does not load is no reason not to run another's.
+                cmd.args(["-p", "spul_pytest_pick", "--continue-on-collection-errors"])
+                    .env("PYTHONPATH", python_path(&dir.0)?)
+                    .env("SPUL_PICK", pattern);
+            }
+            cmd.args(pick.files.iter().map(|f| from(&p.dir, f)));
+        }
         let out = run(&self.commands, &mut cmd)?;
         // Exit code 5: no tests were collected.
         if out.status.code() == Some(5) {
             return Ok(Vec::new());
         }
-        reported(p, &report, &out)
+        reported(p, &report, &out, pick)
     }
 
     /// The project's tests as Django runs them, with the project's own test
     /// runner under the one that reports each test.
-    fn manage_test(&self, p: &Project, dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+    fn manage_test(
+        &self,
+        p: &Project,
+        dep_hash: Option<&str>,
+        pick: Option<&Pick>,
+    ) -> ToolResult<Vec<RunItem>> {
         let dir = Scratch::new()?;
         let runner = dir.0.join("spul_django_runner.py");
         std::fs::write(&runner, DJANGO_RUNNER)
             .map_err(|e| internal(format!("cannot write {}: {e}", runner.display())))?;
         let report = dir.0.join("report.xml");
-        let path = std::env::var_os("PYTHONPATH").unwrap_or_default();
-        let path = std::iter::once(dir.0.clone())
-            .chain(std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
-        let path = std::env::join_paths(path)
-            .map_err(|e| internal(format!("cannot add to PYTHONPATH: {e}")))?;
         let mut cmd = self.in_venv(p, dep_hash);
         cmd.args(["manage.py", "test", "--noinput"])
             .arg("--testrunner=spul_django_runner.Runner")
-            .env("PYTHONPATH", path)
+            .env("PYTHONPATH", python_path(&dir.0)?)
             .env("SPUL_JUNIT", &report);
+        if let Some(pick) = pick {
+            for wanted in pick.wanted(&p.name).into_iter().flatten() {
+                cmd.arg("-k").arg(wanted.glob());
+            }
+            // A module goes by its name, and a directory by its path.
+            cmd.args(pick.files.iter().map(|f| {
+                let path = from(&p.dir, f).to_string_lossy().replace('\\', "/");
+                match path.strip_suffix(".py") {
+                    Some(module) => module.replace('/', "."),
+                    None => format!("./{path}"),
+                }
+            }));
+        }
         let out = run(&self.commands, &mut cmd)?;
         if out.status.success() && !report.is_file() {
             // Its test runner is one that runs tests in a way of its own.
@@ -747,28 +802,66 @@ impl Python {
                 p.dir.display()
             )));
         }
-        reported(p, &report, &out)
+        reported(p, &report, &out, pick)
+    }
+}
+
+/// `PYTHONPATH` with `dir` before what it has.
+fn python_path(dir: &Path) -> ToolResult<OsString> {
+    let path = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    let path = std::iter::once(dir.to_owned())
+        .chain(std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
+    std::env::join_paths(path).map_err(|e| internal(format!("cannot add to PYTHONPATH: {e}")))
+}
+
+/// `file` from the directory `dir`, if it is in it: `.` when it is that
+/// directory or one above, all of whose tests are then meant.
+fn from(dir: &Path, file: &Path) -> PathBuf {
+    let dir = lexical(dir);
+    match file.strip_prefix(&dir) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.to_owned(),
+        _ => ".".into(),
     }
 }
 
 /// The items a run of `p`'s tests reported, and one for the project when the
-/// run failed and no test says so.
-fn reported(p: &Project, report: &Path, out: &Output) -> ToolResult<Vec<RunItem>> {
+/// run failed and no test says so. With a `pick`, only what it is for, and that they
+/// cover too little of the code is no failure.
+fn reported(
+    p: &Project,
+    report: &Path,
+    out: &Output,
+    pick: Option<&Pick>,
+) -> ToolResult<Vec<RunItem>> {
     let xml = std::fs::read_to_string(report).unwrap_or_default();
+    // pytest gives a file that did not load no class.
+    let unloaded = RefCell::new(BTreeSet::new());
     let mut found = if xml.trim().is_empty() {
         Vec::new()
     } else {
         junit::parse_named(&xml, |case| match case.class {
             Some(class) if !class.is_empty() => format!("{}::{class}.{}", p.name, case.name),
-            _ => format!("{}::{}", p.name, case.name),
+            _ => {
+                let name = format!("{}::{}", p.name, case.name);
+                unloaded.borrow_mut().insert(name.clone());
+                name
+            }
         })?
     };
-    if !out.status.success() && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
+    let failed = !out.status.success() && !(pick.is_some() && covers_too_little(out));
+    if failed && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
         found.push(item(
             &format!("{PREFIX}{}", p.name),
             ItemOutcome::Fail,
             Some(failure(out)),
         ));
+    }
+    if let Some(pick) = pick {
+        let unloaded = unloaded.into_inner();
+        found.retain(|i| {
+            let whole = i.outcome == ItemOutcome::Fail && unloaded.contains(&i.name);
+            pick.keeps(i, &p.dir) || whole && pick.can_be_in(&i.name)
+        });
     }
     Ok(found)
 }
@@ -1115,6 +1208,7 @@ fn internal(msg: impl Into<String>) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pick::Names;
     use std::fs;
 
     fn write(root: &Path, p: &str, c: &str) {
@@ -1570,6 +1664,91 @@ mod tests {
 
     /// A Django project: settings, an app, and tests that end each way a
     /// test can.
+    /// The names of the items of a run of `target`'s tests that `pick` is for.
+    fn picked(root: &Path, target: &str, files: &[&str], names: Names) -> Vec<String> {
+        let files = files.iter().map(|f| root.join(f)).collect();
+        let pick = Pick { files, names };
+        let items = Python::new(root).test_picked(&[target.into()], "abc", &pick);
+        items.unwrap().into_iter().map(|i| i.name).collect()
+    }
+
+    fn containing(text: &str) -> Names {
+        Names::Containing(text.into())
+    }
+
+    #[test]
+    fn pytest_runs_the_picked_tests_only() {
+        let t = tested();
+        let other = "import pytest\n@pytest.mark.parametrize('n', ['a b', 'c'])\n\
+                     def test_adds(n):\n    open('other.txt', 'w')\n";
+        write(t.path(), "app/tests/more/test_other.py", other);
+        write(t.path(), "app/tests/test_torn.py", "import gone\n");
+        let of = |files: &[&str], names| picked(t.path(), "py:app", files, names);
+        let adds = "app::tests.test_app.test_adds";
+        assert_eq!(of(&[], containing(adds)), [adds]);
+        assert_eq!(
+            of(&["app/tests/test_app.py"], containing("test adds")),
+            [adds]
+        );
+        assert!(!t.path().join("app/other.txt").exists());
+        assert!(!t.path().join("app/hash.txt").exists());
+        let others = [
+            "app::tests.more.test_other.test_adds[a b]",
+            "app::tests.more.test_other.test_adds[c]",
+        ];
+        assert_eq!(of(&["app/tests/more"], Names::Any), others);
+        let exactly = Names::Exactly(vec![others[1].into()]);
+        assert_eq!(of(&[], exactly), others[1..]);
+        // A file that does not load can have any test, but for another's.
+        let torn = "app::tests.test_torn";
+        assert!(of(&[], containing("adds")).contains(&torn.into()));
+        let was = Names::Exactly(vec![format!("{torn}.test_now")]);
+        assert_eq!(of(&[], was), [torn]);
+        // One that did not load, and now does.
+        let torn = Names::Exactly(vec![torn.into()]);
+        write(t.path(), "app/tests/test_torn.py", "def test_now(): pass\n");
+        assert_eq!(of(&[], torn), ["app::tests.test_torn.test_now"]);
+    }
+
+    #[test]
+    fn a_picked_run_of_pytest_that_fails_outside_its_tests_fails() {
+        let t = tested();
+        let conftest = |said: &str| {
+            let text = format!(
+                "import os\ndef pytest_sessionstart(session):\n    \
+                 # As pytest-xdist starts the processes that collect.\n    \
+                 assert os.environ['SPUL_PICK']\n\
+                 def pytest_runtest_setup(item):\n    assert 'SPUL_PICK' not in os.environ\n\
+                 def pytest_sessionfinish(session):\n    \
+                 print({said:?})\n    session.exitstatus = 1\n"
+            );
+            write(t.path(), "app/tests/conftest.py", &text);
+        };
+        let adds = "app::tests.test_app.test_adds";
+        let of = || picked(t.path(), "py:app", &[], containing(adds));
+        conftest("a thread was left");
+        assert_eq!(of(), [adds, "py:app"]);
+        // That is of all the tests.
+        conftest("FAIL Required test coverage of 80% not reached.");
+        assert_eq!(of(), [adds]);
+    }
+
+    #[test]
+    fn a_django_project_runs_the_picked_tests_only() {
+        let t = django();
+        let more = "from django.test import SimpleTestCase\n\
+                    class More(SimpleTestCase):\n    def test_adds(self): pass\n";
+        write(t.path(), "shop/test_more.py", more);
+        let of = |files: &[&str], names| picked(t.path(), "py:shop", files, names);
+        let (adds, more) = (
+            "shop::shop.tests.Items.test_adds",
+            "shop::shop.test_more.More.test_adds",
+        );
+        assert_eq!(of(&[], containing(adds)), [adds]);
+        assert_eq!(of(&["shop/test_more.py"], Names::Any), [more]);
+        assert_eq!(of(&["shop"], containing("More.test adds")), [more]);
+    }
+
     fn django() -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
         let r = t.path();
@@ -1783,7 +1962,7 @@ class Broken(SimpleTestCase):
         let params = spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::All,
             filter: Some("py:app".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         // The test's own output is one of the project's inputs, so read
         // the hash before it runs.

@@ -5,7 +5,11 @@
 use std::fs;
 use std::path::Path;
 
-use spul_build::{npm::Npm, BuildAdapter};
+use spul_build::{
+    npm::Npm,
+    pick::{Names, Pick},
+    BuildAdapter,
+};
 use spul_protocol::protocol::ItemOutcome::{self, Fail, Pass, Skipped};
 use tempfile::TempDir;
 
@@ -349,4 +353,70 @@ fn a_run_that_a_test_starts_is_not_the_package_s() {
         ],
     );
     assert_eq!(results(t.path()), [("app::starts one".into(), Pass, None)]);
+}
+
+/// What the runner is asked for when a run picks tests, and the names of the
+/// items that are left.
+fn picked(root: &Path, files: &[&str], name: Option<&str>) -> (String, Vec<String>) {
+    let pick = Pick {
+        files: files.iter().map(|f| root.join(f)).collect(),
+        names: name.map_or(Names::Any, |n| Names::Containing(n.into())),
+    };
+    let items = Npm::new(root).test_picked(&["npm:app".into()], "abc", &pick);
+    let names = items.unwrap().into_iter().map(|i| i.name).collect();
+    (args(root).pop().unwrap(), names)
+}
+
+const TWO: &str = r#"{"testResults":[
+  {"name":"{dir}/src/cart.test.ts","status":"passed","message":"","assertionResults":[
+    {"ancestorTitles":["cart"],"title":"adds","status":"passed","failureMessages":[]},
+    {"ancestorTitles":["cart"],"title":"pays","status":"pending","failureMessages":[]}]},
+  {"name":"{dir}/src/pay.test.ts","status":"passed","message":"",
+   "assertionResults":[{"ancestorTitles":[],"title":"adds","status":"passed","failureMessages":[]}]}]}"#;
+
+#[test]
+fn vitest_is_asked_for_the_picked_files_in_place_of_the_script_s() {
+    let api = "export const parseCLI = (args) => ({ filter: args.slice(2), options: {} });
+               export const resolveConfig = async () => ({ vitestConfig: {} });";
+    let t = app(
+        &format!("node {VITEST} run src"),
+        &[
+            (VITEST, &runner("--outputFile.json", TWO)),
+            ("node_modules/vitest/dist/node.js", api),
+            ("node_modules/vitest/package.json", r#"{"type":"module"}"#),
+            ("src/cart.test.ts", ""),
+        ],
+    );
+    let (args, names) = picked(t.path(), &["src/cart.test.ts"], Some("adds"));
+    let args: Vec<String> = serde_json::from_str(&args).unwrap();
+    assert!(!args.contains(&"src".to_string()), "{args:?}");
+    assert!(
+        args.contains(&"--testNamePattern=adds".to_string()),
+        "{args:?}"
+    );
+    assert!(args.last().unwrap().ends_with("cart.test.ts"), "{args:?}");
+    assert_eq!(names, ["app::src/cart.test.ts > cart > adds"]);
+}
+
+#[test]
+fn jest_is_given_a_filter_for_the_picked_files() {
+    let t = app(
+        &format!("node {JEST} src"),
+        &[
+            (JEST, &runner("--outputFile", TWO)),
+            (
+                "node_modules/jest/package.json",
+                r#"{"type":"module","version":"29.7.0"}"#,
+            ),
+            ("src/cart.test.ts", ""),
+        ],
+    );
+    let (args, names) = picked(t.path(), &["src/cart.test.ts"], None);
+    assert!(
+        args.contains("jest-filter.cjs") && args.contains("\"src\""),
+        "{args}"
+    );
+    assert!(!args.contains("testNamePattern"), "{args}");
+    let cart = "app::src/cart.test.ts > cart > ";
+    assert_eq!(names, [format!("{cart}adds"), format!("{cart}pays")]);
 }

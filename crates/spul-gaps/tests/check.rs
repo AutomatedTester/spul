@@ -108,7 +108,7 @@ impl Repo {
         let params = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         Repo::driver(self.0.path()).test(&params).unwrap();
     }
@@ -150,7 +150,7 @@ impl Project {
         let params = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         let report = driver.test(&params).unwrap();
         let passed = |i: &&RunItem| i.outcome == ItemOutcome::Pass;
@@ -713,7 +713,7 @@ fn an_edit_during_the_check_changes_nothing_it_says() {
     let params = TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     driver.test(&params).unwrap();
     let files = ["app/main.js", "app/two.js"];

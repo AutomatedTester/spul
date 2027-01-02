@@ -33,3 +33,8 @@ directory when there is no `spul.toml`.
 - Check that you are in the project's directory, and that `spul.toml` is at its
   root.
 - With `--filter`, check that what it names has tests.
+- With `--name`, the error says which tests have the closest names. The text has to
+  be in the name as it is written, capitals included. A test that another one makes
+  with `t.test()` runs by its whole name only, such as `my-app::pays > by card`.
+- With a file, check that the `test` script runs that file.
+- `--last-failed` finds nothing when no test failed the last time it ran.

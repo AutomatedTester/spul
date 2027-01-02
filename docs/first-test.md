@@ -58,6 +58,43 @@ test("a tap adds one", async (session) => {
 
 `npx spul test` runs both. It builds the app first when a file of it changed.
 
+## Run one test
+
+While you write a test, run it alone:
+
+```sh
+npx spul test e2e/counter.test.ts        # the tests in a file, or in a directory
+npx spul test --name "a tap adds one"    # each test whose name has this text in it
+npx spul test --last-failed              # those that failed when they last ran
+```
+
+You can give a file and a name together. A name copied from the output of
+`spul test`, such as `my-app::a tap adds one`, picks that test. If another has the
+same name it runs too, so give the file as well. The app is still built first when
+it changed.
+
+This works for your other tests too: those that Node.js's own runner, Vitest,
+Jest, pytest, Django, Minitest or RSpec runs.
+
+To watch the test in the browser, add `--headed`:
+
+```sh
+npx spul test e2e/counter.test.ts --headed --slow 500
+```
+
+`--slow 500` waits half a second after each step, as Spul is otherwise too quick to
+follow. The app cannot tell, as the clock that `spul.toml` gives it does not count
+the wait. With `clock = { mode = "real" }` it does. Each test opens its own browser,
+which closes when the test ends. Chrome also shows an empty window behind it. The page
+is as wide as it is without a window, and about as high.
+
+Leave the window in front, and watch one file at a time. A page is told when its
+window loses the focus, and some close a menu at that.
+
+Before you commit, run `npx spul test`, or `npx spul test --affected` to leave out
+what has passed and not changed since. A test that passes alone does not say
+that the rest still do.
+
 ## Break it
 
 Change the app so that the button adds two, and run `npx spul test` again. The

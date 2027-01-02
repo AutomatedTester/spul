@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         BuildRunParams, ItemOutcome, Outcome, RunItem, RunResult, Selection, SnapshotKey,
         TestRunParams,
@@ -21,6 +22,7 @@ use crate::components::Components;
 use crate::graph::Graph;
 use crate::lead::Lead;
 use crate::npm::Npm;
+use crate::pick::{self, Language, Names, Pick};
 use crate::python::Python;
 use crate::ruby::Ruby;
 use crate::{files, services, world, BuildAdapter, Commands, Target};
@@ -336,10 +338,16 @@ impl Driver {
     /// skipped with the failure as the reason, so one cause reads as one
     /// failure. A tool error blocks nothing, as it says nothing of the code.
     /// `all`, the check before a merge, runs everything whatever fails.
+    ///
+    /// `files`, `name` and the selection `failed` pick some of the targets'
+    /// tests. Such a run builds only what has changed, runs no static check,
+    /// and reports nothing of the other tests. A target whose picked tests
+    /// pass has not passed by that; one that fails has failed.
     pub fn test(&self, params: &TestRunParams) -> ToolResult<Report> {
         let filter = Filter::new(params.filter.as_deref().unwrap_or_default());
         let (graph, owner) = self.plan()?;
         let mut results = self.load();
+        let picking = self.picking(params, &results, &owner)?;
         // What the filter keeps, by adapter.
         let mut kept: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         // What each node reports, in dependency order: its remembered
@@ -354,6 +362,9 @@ impl Driver {
                 continue;
             };
             if !filter.keeps(node.members.iter().map(String::as_str)) {
+                continue;
+            }
+            if picking.as_ref().is_some_and(|p| p.of(node).is_none()) {
                 continue;
             }
             for member in &node.members {
@@ -371,6 +382,7 @@ impl Driver {
                     slots.push(Some(
                         last.items
                             .iter()
+                            .filter(|i| picking.as_ref().map_or(true, |p| p.names.fit(&i.name)))
                             .map(|i| RunItem {
                                 name: i.name.clone(),
                                 outcome: ItemOutcome::Skipped,
@@ -389,10 +401,17 @@ impl Driver {
                 .push((slots.len(), node));
             slots.push(None);
         }
-        if let Some(named) = params.filter.as_ref().filter(|_| kept.is_empty()) {
-            return Err(keeps_nothing(named));
+        if kept.is_empty() {
+            if let Some(picking) = &picking {
+                return Err(picking.found_nothing(&results));
+            }
+            if let Some(named) = &params.filter {
+                return Err(keeps_nothing(named));
+            }
         }
         let mut tested = Vec::new();
+        // Whose tests could not be picked from, with the slot that says so.
+        let mut unpicked: Vec<usize> = Vec::new();
         // The nodes whose tests failed in this run, with the first that did.
         let mut failed: BTreeMap<String, String> = BTreeMap::new();
         for mut runs in waves {
@@ -403,7 +422,11 @@ impl Driver {
                         let Some(by) = blocked.get(node.id.as_str()) else {
                             return true;
                         };
-                        slots[*slot] = Some(results.block(node, by, &failed));
+                        let mut items = results.block(node, by, &failed);
+                        if let Some(picking) = &picking {
+                            items.retain(|i| picking.names.fit(&i.name));
+                        }
+                        slots[*slot] = Some(items);
                         false
                     });
                 }
@@ -430,14 +453,30 @@ impl Driver {
                                     .collect()
                             })
                             .collect();
-                        if params.selection == Selection::All {
+                        if params.selection == Selection::All && picking.is_none() {
                             owned.iter().for_each(|n| adapter.build_again(n));
                         }
                         let hashes: Vec<String> =
                             nodes.iter().map(|(_, n)| n.hash.clone()).collect();
+                        let picks: Option<Vec<Pick>> = picking
+                            .as_ref()
+                            .map(|p| nodes.iter().filter_map(|(_, n)| p.of(n)).collect());
                         let handle = scope.spawn(move || {
                             let members: Vec<&[String]> = owned.iter().map(Vec::as_slice).collect();
                             let hashes: Vec<&str> = hashes.iter().map(String::as_str).collect();
+                            if let Some(picks) = picks {
+                                let nodes = members.iter().zip(&hashes).zip(&picks);
+                                return nodes
+                                    .map(|((m, hash), pick)| {
+                                        // All of them is as without a pick.
+                                        if *pick == Pick::default() {
+                                            let mut ran = adapter.test_timed_nodes(&[*m], &[*hash]);
+                                            return ran.remove(0);
+                                        }
+                                        (adapter.test_picked(m, hash, pick), None)
+                                    })
+                                    .collect();
+                            }
                             adapter.test_timed_nodes(&members, &hashes)
                         });
                         (adapter, nodes, handle)
@@ -472,7 +511,25 @@ impl Driver {
                             failed.insert(node.id.clone(), i.name.clone());
                         }
                     }
+                    if let Some(picking) = &picking {
+                        if matches!(found, Err(ToolError::NotImplemented(_))) {
+                            unpicked.push(slot);
+                        } else {
+                            tested.push((node.id.clone(), node.hash.clone()));
+                        }
+                        let found = found.unwrap_or_else(|e| vec![tool_error(&node.id, &e)]);
+                        if !unpicked.contains(&slot) {
+                            results.picked(node, &found, picking.of(node).as_ref());
+                        }
+                        slots[slot] = Some(found);
+                        continue;
+                    }
                     results.blocked.remove(&node.id);
+                    let failing = results.failing.entry(node.id.clone()).or_default();
+                    *failing = match &found {
+                        Ok(found) => failures(found),
+                        Err(_) => vec![node.id.clone()],
+                    };
                     slots[slot] = Some(match found {
                         Ok(found) => {
                             results.nodes.insert(
@@ -494,6 +551,17 @@ impl Driver {
                 }
             }
         }
+        // That a target's tests cannot be picked from matters only where the
+        // picked ones may be there: nothing else has them, or its files or
+        // what failed in it were asked for.
+        if picking.as_ref().is_some_and(Picking::names_targets) {
+            unpicked.clear();
+        }
+        let others = slots.iter().enumerate();
+        let mut others = others.filter(|(slot, _)| !unpicked.contains(slot));
+        if others.any(|(_, items)| items.as_ref().is_some_and(|i| !i.is_empty())) {
+            unpicked.iter().for_each(|slot| slots[*slot] = None);
+        }
         let mut items: Vec<RunItem> = slots.into_iter().flatten().flatten().collect();
         // A result only counts for the content it ran against: forget any
         // node whose inputs moved while the tests ran.
@@ -511,6 +579,13 @@ impl Driver {
             }
         }
         self.save(&results)?;
+        if let Some(picking) = &picking {
+            picking.narrow(&mut items);
+            if items.is_empty() {
+                return Err(picking.found_nothing(&results));
+            }
+            return Ok(Report::from_items(items));
+        }
         // Testing all of a target checks it too.
         if params.selection == Selection::All && filter.keeps_checks() {
             for (index, adapter) in self.adapters.iter().enumerate() {
@@ -539,12 +614,77 @@ impl Driver {
         items.extend(
             self.test(&TestRunParams {
                 selection: Selection::All,
-                filter: None,
-                max_bytes: None,
+                ..Default::default()
             })?
             .items,
         );
         Ok(Report::from_items(items))
+    }
+
+    /// What `params` picks of the targets' tests, if it picks any.
+    fn picking(
+        &self,
+        params: &TestRunParams,
+        results: &Results,
+        owner: &BTreeMap<String, usize>,
+    ) -> ToolResult<Option<Picking>> {
+        let failed = params.selection == Selection::Failed;
+        if params.files.is_none() && params.name.is_none() && !failed {
+            return Ok(None);
+        }
+        let mut picking = Picking {
+            targets: None,
+            files: None,
+            names: params.name.clone().map_or(Names::Any, Names::Containing),
+            failing: failed.then(|| results.failing.clone()),
+        };
+        // A whole name says whose test it is.
+        let package = params.name.as_deref().and_then(|n| n.split_once("::"));
+        let of_package = package.map(|(package, _)| -> BTreeSet<String> {
+            let ids = owner.keys().filter(|id| {
+                *id == package || id.split_once(':').is_some_and(|(_, name)| name == package)
+            });
+            ids.cloned().collect()
+        });
+        picking.targets = of_package.filter(|ids| !ids.is_empty());
+        if let Some(files) = &params.files {
+            // A directory can be in a project of each language.
+            let mut places: BTreeMap<Language, Vec<(String, PathBuf)>> = BTreeMap::new();
+            for adapter in &self.adapters {
+                let of = places.entry(adapter.language()).or_default();
+                of.extend(adapter.places()?);
+            }
+            let root = world::normalize(&self.root);
+            let mut by_target: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+            for file in files {
+                let path = world::normalize(&root.join(file));
+                let no_tests = |why: &str| {
+                    Err(ToolError::known(
+                        ErrorCode::NoTests,
+                        format!("{file} {why}"),
+                    ))
+                };
+                if !path.starts_with(&root) {
+                    return no_tests("is outside the repository");
+                }
+                if !path.exists() {
+                    return no_tests("is not in the repository");
+                }
+                let of_path = places.iter().filter(|(l, _)| l.can_be(&path));
+                let targets: BTreeSet<&str> = of_path
+                    .flat_map(|(_, places)| pick::at(places, &path))
+                    .collect();
+                if targets.is_empty() {
+                    return no_tests("is in no project whose tests Spul can pick from");
+                }
+                for target in targets {
+                    let files = by_target.entry(target.to_owned()).or_default();
+                    files.push(path.clone());
+                }
+            }
+            picking.files = Some(by_target);
+        }
+        Ok(Some(picking))
     }
 
     /// The graph, and which adapter owns each target.
@@ -618,6 +758,12 @@ impl Driver {
                 item.outcome = ItemOutcome::ToolError;
             }
         }
+        // Results saved before these were kept apart.
+        for (id, node) in &results.nodes {
+            if !results.failing.contains_key(id) {
+                results.failing.insert(id.clone(), failures(&node.items));
+            }
+        }
         results
     }
 
@@ -633,6 +779,103 @@ impl Driver {
         std::fs::write(&tmp, json).map_err(io)?;
         std::fs::rename(&tmp, self.results_path()).map_err(io)
     }
+}
+
+/// What a run picks of the targets' tests.
+struct Picking {
+    /// The targets a whole name is of.
+    targets: Option<BTreeSet<String>>,
+    /// The files it names, by the targets whose tests they can have.
+    files: Option<BTreeMap<String, Vec<PathBuf>>>,
+    names: Names,
+    /// What failed when it last ran, by node, where that is what to run.
+    failing: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl Picking {
+    /// Those of `node`, if it can have any.
+    fn of(&self, node: &crate::graph::Node) -> Option<Pick> {
+        if let Some(targets) = &self.targets {
+            node.members.iter().find(|m| targets.contains(*m))?;
+        }
+        let files = match &self.files {
+            None => Vec::new(),
+            Some(files) => {
+                let of = node.members.iter().filter_map(|m| files.get(m));
+                let of: Vec<PathBuf> = of.flatten().cloned().collect();
+                (!of.is_empty()).then_some(of)?
+            }
+        };
+        let names = match &self.failing {
+            None => self.names.clone(),
+            Some(failing) => {
+                let failing = failing.get(&node.id).filter(|f| !f.is_empty())?;
+                if failing.iter().any(|name| pick::is_whole(name)) {
+                    // Which of its tests would have failed is not known.
+                    self.names.clone()
+                } else {
+                    let failing = failing.iter().filter(|name| self.names.fit(name));
+                    let failing: Vec<String> = failing.cloned().collect();
+                    (!failing.is_empty()).then_some(Names::Exactly(failing))?
+                }
+            }
+        };
+        Some(Pick { files, names })
+    }
+
+    /// Whether the targets it is for were asked for, and not looked through
+    /// for a name.
+    fn names_targets(&self) -> bool {
+        self.targets.is_some() || self.files.is_some() || self.failing.is_some()
+    }
+
+    /// Leaves only the test whose whole name was given, if there is one:
+    /// another's can start with it.
+    fn narrow(&self, items: &mut Vec<RunItem>) {
+        if let Names::Containing(name) = &self.names {
+            if items.iter().any(|i| i.name == *name) {
+                items.retain(|i| {
+                    i.name == *name
+                        || matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError)
+                            && pick::is_whole(&i.name)
+                });
+            }
+        }
+    }
+
+    /// Why no test was picked.
+    fn found_nothing(&self, results: &Results) -> ToolError {
+        let files = self.files.iter().flat_map(|f| f.values().flatten());
+        let mut why = match (&self.names, &self.failing) {
+            (Names::Containing(name), None) => format!("no test's name contains {name:?}"),
+            (Names::Containing(name), Some(_)) => {
+                format!("no test whose name contains {name:?} failed when it last ran")
+            }
+            (_, Some(_)) => "no test failed when it last ran".into(),
+            (_, None) => "there are no tests".into(),
+        };
+        if files.count() > 0 {
+            why += " in the files named";
+        }
+        if let (Names::Containing(name), None) = (&self.names, &self.failing) {
+            let known = results.nodes.values().flat_map(|n| &n.items);
+            let near = pick::near(name, known.map(|i| i.name.as_str()));
+            if !near.is_empty() {
+                why += &format!(". The closest are {}", near.join(", "));
+            }
+        }
+        ToolError::known(ErrorCode::NoTests, why)
+    }
+}
+
+/// The names of the items that are no pass and no skip.
+fn failures(items: &[RunItem]) -> Vec<String> {
+    let failed = |i: &&RunItem| matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
+    items
+        .iter()
+        .filter(failed)
+        .map(|i| i.name.clone())
+        .collect()
 }
 
 /// The nodes of one wave to run, by adapter, each with its slot in the
@@ -775,7 +1018,7 @@ impl<'a> Watcher<'a> {
         let test = self.driver.test(&TestRunParams {
             selection: Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })?;
         // Only now, so a step that fails is retried on the next poll.
         let changed = change.changed.clone();
@@ -951,6 +1194,10 @@ pub(crate) struct Results {
     /// The nodes not run because a node they depend on failed first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) blocked: BTreeMap<String, Blocked>,
+    /// The items of each node that were no pass when they last ran, which can
+    /// be since the node's tests ran as a whole.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) failing: BTreeMap<String, Vec<String>>,
 }
 
 /// Which failures kept a node's tests from running.
@@ -963,6 +1210,33 @@ pub(crate) struct Blocked {
 }
 
 impl Results {
+    /// Remembers what those of `node`'s tests that `pick` is for did. That
+    /// they passed is no pass of the node's, but a failure is one: its tests
+    /// run again on the same inputs.
+    fn picked(&mut self, node: &crate::graph::Node, items: &[RunItem], pick: Option<&Pick>) {
+        let failed = failures(items);
+        let failing = self.failing.entry(node.id.clone()).or_default();
+        // What failed as a whole before has now run, where all of it has.
+        let all = pick.is_some_and(|p| *p == Pick::default());
+        // One that was looked for everywhere and not found is gone.
+        let sought = |name: &String| match pick {
+            Some(Pick { files, names }) if files.is_empty() => {
+                matches!(names, Names::Exactly(names) if names.contains(name))
+            }
+            _ => false,
+        };
+        failing.retain(|n| !all && !sought(n) && !items.iter().any(|i| i.name == *n));
+        failing.extend(failed.iter().cloned());
+        let last = self.nodes.get_mut(&node.id);
+        if let Some(last) = last.filter(|l| l.hash == node.hash) {
+            // Two tests can have one name, and one of them can have passed.
+            let of_failed = |i: &RunItem| failed.contains(&i.name);
+            last.items.retain(|i| !of_failed(i));
+            last.items
+                .extend(items.iter().filter(|i| of_failed(i)).cloned());
+        }
+    }
+
     /// Remembers that `node` was not run because tests of the nodes `by`
     /// failed, and gives its items: each test it is known to have, else the
     /// node, skipped. `failed` has the first test that failed in each.
@@ -1340,7 +1614,7 @@ mod tests {
         TestRunParams {
             selection: Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         }
     }
 
@@ -1348,7 +1622,7 @@ mod tests {
         TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         }
     }
 
@@ -1508,7 +1782,7 @@ mod tests {
         d.test(&TestRunParams {
             selection: Selection::All,
             filter: Some("lib".into()),
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(repo.fake.calls(), ["test fake:lib", "check fake:lib"]);
@@ -1535,7 +1809,7 @@ mod tests {
             .test(&TestRunParams {
                 selection: Selection::All,
                 filter: Some("app".into()),
-                max_bytes: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(repo.fake.calls(), ["test fake:app", "check fake:app"]);
@@ -1554,7 +1828,7 @@ mod tests {
         let params = TestRunParams {
             selection: Selection::All,
             filter: Some(filter.into()),
-            max_bytes: None,
+            ..Default::default()
         };
         repo.driver().test(&params).unwrap();
         repo.fake.calls()
@@ -1585,7 +1859,7 @@ mod tests {
             let test = d.test(&TestRunParams {
                 selection: Selection::Affected,
                 filter: filter.clone(),
-                max_bytes: None,
+                ..Default::default()
             });
             for r in [d.build(&only(filter.clone())), test] {
                 let said = r.unwrap_err().to_string();

@@ -12,6 +12,11 @@ use tokio::{
     signal::windows::{ctrl_break, ctrl_c, ctrl_close, CtrlBreak, CtrlC, CtrlClose},
 };
 
+/// Whether a window can be opened: Windows always has somewhere to put one.
+pub(crate) fn has_screen() -> bool {
+    true
+}
+
 /// The signals that stop Spul, listened for from when it is made. Each
 /// is listened for on its own, so one that cannot be leaves the others.
 pub(crate) struct Signals {

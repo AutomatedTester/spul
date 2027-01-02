@@ -12,7 +12,7 @@ set a `channel`, this is what each one runs, in Playwright 1.66:
 
 | Project | Playwright runs | Spul runs |
 | --- | --- | --- |
-| `chromium` | [Chrome for Testing](https://playwright.dev/docs/release-notes#version-157), which Google builds. Without a window it is another program, [Chrome Headless Shell](https://developer.chrome.com/blog/chrome-headless-shell), unless you set `channel: "chromium"` | The Chrome on your machine, or Chrome for Testing if there is none. It has no window, and is still the whole browser |
+| `chromium` | [Chrome for Testing](https://playwright.dev/docs/release-notes#version-157), which Google builds. Without a window it is another program, [Chrome Headless Shell](https://developer.chrome.com/blog/chrome-headless-shell), unless you set `channel: "chromium"` | The Chrome on your machine, or Chrome for Testing if there is none. It has no window unless you add `--headed`, and is the whole browser either way |
 | `firefox` | A build of the current Firefox with Playwright's patches. Its docs say that it [relies on them](https://playwright.dev/docs/browsers#firefox), and does not work with Mozilla's own | Firefox as Mozilla releases it, with `SPUL_BROWSER=firefox` |
 | `webkit` | [WebKit with Playwright's patches](https://playwright.dev/docs/browsers#webkit), often newer than the one in Safari. It is not Safari | Nothing yet |
 
@@ -327,6 +327,11 @@ shopTest("adds to the basket", async (shop) => {
 | `request.get("/api/products")` | `session.send("shop", { method: "GET", path: "/api/products" })` |
 | `test.skip()`, `test.fixme()` | `test("adds to the basket", { skip: "why" }, ...)` |
 | `test.describe()` | `describe()` from `node:test`, with Spul's `test` in it |
+| `npx playwright test basket.spec.ts` | `npx spul test e2e/basket.test.ts`. It takes directories too, but no line number |
+| `npx playwright test -g "adds a mug"` | `npx spul test --name "adds a mug"`: text as it is written, and not a pattern |
+| `npx playwright test --last-failed` | `npx spul test --last-failed` |
+| `npx playwright test --headed` | `npx spul test --headed` |
+| `launchOptions.slowMo` | `npx spul test --headed --slow 500`, in milliseconds |
 | `projects`, for two browsers | A run for each: `npx spul test`, and `SPUL_BROWSER=firefox npx spul test` |
 | `viewport`, `locale`, `timezoneId` | `device = { viewport = { width = 390, height = 844 } }` in `[world]`, with `locale` and `timezone` |
 | `colorScheme`, `geolocation`, `permissions`, `userAgent`, `hasTouch`, `reducedMotion` | `color_scheme`, `location`, `permissions`, `user_agent`, `touch` and `reduced_motion` in the same `device`: see below |

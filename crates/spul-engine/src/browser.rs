@@ -1303,6 +1303,10 @@ impl Browsers {
                 }
                 _ => Vec::new(),
             },
+            page: device
+                .as_ref()
+                .and_then(|d| d.viewport.as_ref())
+                .map(|v| (v.width, v.height)),
             ..options
         };
         let open_world = open;

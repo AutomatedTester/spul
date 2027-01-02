@@ -10,6 +10,7 @@
 //! - [`driver::Driver`] builds and tests through the adapters, skipping a
 //!   node whose hash and last (passing) result are unchanged, and
 //!   [`driver::Watcher`] reruns what a change affects.
+//! - [`pick`] is how a run is for some of a target's tests only.
 //! - [`impact`] says which nodes' tests a change since a commit reaches.
 //!
 //! [`Unimplemented`] remains for callers that want an adapter that answers
@@ -30,6 +31,7 @@ mod lead;
 mod lock;
 pub mod npm;
 mod output;
+pub mod pick;
 mod projects;
 pub mod python;
 pub mod rerun;
@@ -159,6 +161,32 @@ pub trait BuildAdapter: Send + Sync {
         let ran = self.test_hashed_nodes(nodes, hashes);
         let took = (nodes.len() == 1).then(|| start.elapsed());
         ran.into_iter().map(|r| (r, took)).collect()
+    }
+    /// Where each target's tests are: the directory of its project, or the
+    /// test file itself. None by default, for an adapter that cannot run
+    /// some of a target's tests.
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        Ok(Vec::new())
+    }
+    /// What those tests are written in.
+    fn language(&self) -> pick::Language {
+        pick::Language::JavaScript
+    }
+    /// Runs the tests of one node, given as its targets, that `pick` is for,
+    /// with its dependency hash as in
+    /// [`test_hashed_nodes`](Self::test_hashed_nodes). What is not of them is
+    /// left out of the items, but for what kept them from running.
+    /// [`ToolError::NotImplemented`] says that it cannot pick.
+    fn test_picked(
+        &self,
+        targets: &[String],
+        hash: &str,
+        pick: &pick::Pick,
+    ) -> ToolResult<Vec<RunItem>> {
+        let _ = (targets, hash, pick);
+        Err(ToolError::NotImplemented(
+            "running some of a target's tests",
+        ))
     }
     /// Runs the static checks of the named targets, such as a package's type
     /// check, one item per check. None by default.

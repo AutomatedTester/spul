@@ -25,15 +25,20 @@ use spul_protocol::{
 /// said only once: such a run is left alone, and its package then passes or
 /// fails as a whole.
 ///
+/// Where the run picked some of the tests, in `PICK`, flags that say which are
+/// added too. A name is a regular expression for all the names of a test's
+/// suites and its own.
+///
 /// A run started by another's tests is one of their fixtures, whose failures
 /// can be what they want.
 pub(crate) const ASK: &str = r#"import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 const DIR = __DIR__;
+const PICK = __PICK__;
 
 const file = () => join(DIR, `${process.pid}-${randomUUID()}.json`);
 const has = (args, ...flags) => args.some((a) => flags.some((f) => a === f || a.startsWith(`${f}=`) || a.startsWith(`${f}.`)));
@@ -74,13 +79,48 @@ const vitest = async (args, program) => {
   const own = await reporters(args, program);
   if (!own) return [];
   const flags = has(args, "--reporter") ? [] : own.map((name) => `--reporter=${name}`);
-  return [...flags, "--reporter=json", `--outputFile.json=${file()}`];
+  return [...flags, "--reporter=json", `--outputFile.json=${file()}`, ...(await vitestPick(args, program))];
+};
+
+const vitestPick = async (args, program) => {
+  if (!PICK) return [];
+  const flags = ["--passWithNoTests"];
+  if (PICK.pattern && !has(args, "-t", "--testNamePattern")) flags.push(`--testNamePattern=${PICK.pattern}`);
+  if (PICK.files.length === 0) return flags;
+  // The files the script names would run as well.
+  try {
+    const { parseCLI } = await import(pathToFileURL(join(dirname(program), "dist", "node.js")).href);
+    for (const own of parseCLI(["vitest", ...args]).filter) {
+      const at = process.argv.lastIndexOf(own);
+      if (at > 1) process.argv.splice(at, 1);
+    }
+  } catch {}
+  return [...flags, ...PICK.files];
 };
 
 // `--json` takes no other reporter's place.
-const jest = (args) => {
+const jest = (args, program) => {
   if (has(args, "--json", "--outputFile", "--listTests", "--showConfig", "--init")) return [];
-  return ["--json", `--outputFile=${file()}`];
+  return ["--json", `--outputFile=${file()}`, ...jestPick(args, program)];
+};
+
+const jestPick = (args, program) => {
+  if (!PICK) return [];
+  const flags = ["--passWithNoTests"];
+  if (PICK.pattern && !has(args, "-t", "--testNamePattern")) flags.push(`--testNamePattern=${PICK.pattern}`);
+  if (PICK.files.length === 0 || has(args, "--filter")) return flags;
+  // Paths on the command line are patterns to Jest, and the script can have
+  // some. A filter is asked about each file that those leave.
+  const { version } = JSON.parse(readFileSync(join(dirname(dirname(program)), "package.json"), "utf8"));
+  const entry = parseInt(version) < 30 ? "{ test: path }" : "path";
+  const filter = join(DIR, "jest-filter.cjs");
+  writeFileSync(filter, `const { realpathSync } = require("node:fs");
+const { sep } = require("node:path");
+const files = ${JSON.stringify(PICK.files)}.map((f) => realpathSync(f));
+const picked = (path) => files.some((f) => realpathSync(path) === f || realpathSync(path).startsWith(f + sep));
+module.exports = async (paths) => ({ filtered: paths.filter(picked).map((path) => (${entry})) });
+`);
+  return [...flags, `--filter=${filter}`];
 };
 
 const angular = (args) => {
@@ -96,7 +136,9 @@ const angular = (args) => {
   const build = dirname(createRequire(join(process.cwd(), "x.js")).resolve("@angular/build/package.json"));
   const schema = JSON.parse(readFileSync(join(build, "src/builders/unit-test/schema.json"), "utf8"));
   if (!schema.properties.outputFile || !schema.properties.reporters) return [];
-  return ["--reporters=default", "--reporters=json", `--output-file=${file()}`];
+  const pick = [];
+  if (PICK?.pattern && schema.properties.filter && !has(args, "--filter")) pick.push(`--filter=${PICK.pattern}`);
+  return ["--reporters=default", "--reporters=json", `--output-file=${file()}`, ...pick];
 };
 
 const RUNNERS = [

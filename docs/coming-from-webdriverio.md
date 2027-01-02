@@ -290,7 +290,10 @@ settings.
 
 ## Your reports
 
-`spul test` prints a line for each test, with the reason when it fails.
+`spul test` prints a line for each test, with the reason when it fails. To run
+one again, give its file or its name:
+[`npx spul test e2e/basket.test.ts`](first-test.md#run-one-test) takes the place
+of `--spec`, and `--name` of `--mochaOpts.grep`.
 `spul test run --selection all --json` gives the same as JSON. `spul view` shows each
 step of a run, with its screenshot, network and logs.
 

@@ -965,7 +965,12 @@ export interface Methods {
     result: { events: Event[]; bytes: number; next_seq?: number; handles?: string[] };
   };
   "build.run": { params: { targets?: string[]; filter?: string; max_bytes?: number }; result: RunResult };
-  "test.run": { params: { selection: "all" | "affected"; filter?: string; max_bytes?: number }; result: RunResult };
+  "test.run": {
+    /** files: test files or directories, relative to the repository. name:
+     * what the names of the tests to run contain, as RunItem.name has them. */
+    params: { selection: "all" | "affected" | "failed"; filter?: string; files?: string[]; name?: string; max_bytes?: number };
+    result: RunResult;
+  };
   "clock.advance": {
     /** Exactly one of ms and to. */
     params: { session: string; ms: number; to?: never } | { session: string; to: "next_timer"; ms?: never };

@@ -20,6 +20,7 @@ use spul_protocol::{
 use crate::built::{Built, Files};
 use crate::driver::Config;
 use crate::output::Written;
+use crate::pick::{covers_too_little, Pick};
 use crate::projects::{self, Manager, Package};
 use crate::world::{normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
@@ -142,7 +143,20 @@ impl BuildAdapter for Npm {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        self.test_at(targets, None, &self.plan()?)
+        self.test_at(targets, None, None, &self.plan()?)
+    }
+
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        let packages = self.packages()?;
+        let place = |p: &Package| (format!("{PREFIX}{}", p.name), normalize(&p.dir));
+        let tested = packages
+            .iter()
+            .filter(|p| p.manifest.script(TEST).is_some());
+        Ok(tested.map(place).collect())
+    }
+
+    fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
+        self.test_at(targets, Some(hash), Some(pick), &self.plan()?)
     }
 
     /// Each node's tests, with `SPUL_DEP_HASH` set to its hash.
@@ -162,7 +176,7 @@ impl BuildAdapter for Npm {
         let plan = self.plan();
         one_by_one(nodes, hashes, |targets, hash| {
             let plan = plan.as_ref().map_err(Clone::clone)?;
-            self.test_at(targets, Some(hash), plan)
+            self.test_at(targets, Some(hash), None, plan)
         })
     }
 
@@ -415,6 +429,7 @@ impl Npm {
             options.push("\" \"--test-reporter=");
             options.push(reports.reporter_url());
             options.push("\" --test-reporter-destination=stdout");
+            options.push(&reports.options);
             cmd.env("NODE_OPTIONS", options);
         }
         self.run(p, &mut cmd)
@@ -647,12 +662,13 @@ impl Npm {
         Ok(Build::Done)
     }
 
-    /// Runs the named targets' test scripts; with `dep_hash`, each script
-    /// sees it as `SPUL_DEP_HASH`.
+    /// Runs the named targets' test scripts, or only the tests of them that
+    /// `pick` is for; with `dep_hash`, each script sees it as `SPUL_DEP_HASH`.
     fn test_at(
         &self,
         targets: &[String],
         dep_hash: Option<&str>,
+        pick: Option<&Pick>,
         (packages, below): &Plan,
     ) -> ToolResult<Vec<RunItem>> {
         let mut items = Vec::new();
@@ -673,20 +689,33 @@ impl Npm {
                     continue;
                 }
             }
-            let reports = Reports::new()?;
-            let out = self.script(script, p, Some((&reports, dep_hash)))?;
-            let mut found = Vec::new();
-            for xml in reports.read() {
-                found.extend(junit::parse_named(&xml, |case| {
-                    let mut parts = case.suites.to_vec();
-                    parts.push(case.name);
-                    format!("{}::{}", p.name, parts.join(" > "))
-                })?);
-            }
-            for json in reports.read_all("json") {
-                found.extend(runners::parse(&json, &p.name, &p.dir)?);
-            }
-            if found.is_empty() {
+            let asked = pick.map(|k| (k, k.pattern(&p.name)));
+            let mut asked = asked.as_ref().map(|(k, names)| (*k, names.as_deref()));
+            let (mut reports, mut out, mut found) = self.run_tests(script, p, dep_hash, asked)?;
+            if let Some(pick) = pick {
+                // A test that another made has not run, as that one's name
+                // is not asked for.
+                let wider = pick.outermost(&p.name);
+                if let Some(wider) = wider.filter(|_| !pick.is_found(&found, &p.dir)) {
+                    asked = Some((pick, Some(&wider)));
+                    (reports, out, found) = self.run_tests(script, p, dep_hash, asked)?;
+                }
+                let failed = !out.status.success();
+                if found.is_empty() && !reports.any() && !failed {
+                    return Err(ToolError::NotImplemented(
+                        "running some of the tests of a package whose `test` script starts \
+                         none of Node.js's test runner, Vitest and Jest",
+                    ));
+                }
+                // One that is not picked can have run too, and failed.
+                let told = found
+                    .iter()
+                    .any(|i| matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError));
+                found.retain(|i| pick.keeps(i, &p.dir));
+                if failed && !told && !covers_too_little(&out) {
+                    found.push(item(t, ItemOutcome::Fail, Some(failure(&out))));
+                }
+            } else if found.is_empty() {
                 // No report: the script's exit status is the result.
                 found.push(if out.status.success() {
                     item(t, ItemOutcome::Pass, None)
@@ -701,6 +730,30 @@ impl Npm {
             items.extend(found);
         }
         Ok(items)
+    }
+
+    /// Runs `p`'s test script, and reads what its runners reported.
+    fn run_tests(
+        &self,
+        script: &str,
+        p: &Package,
+        dep_hash: Option<&str>,
+        pick: Option<(&Pick, Option<&str>)>,
+    ) -> ToolResult<(Reports, Output, Vec<RunItem>)> {
+        let reports = Reports::picking(pick)?;
+        let out = self.script(script, p, Some((&reports, dep_hash)))?;
+        let mut found = Vec::new();
+        for xml in reports.read() {
+            found.extend(junit::parse_named(&xml, |case| {
+                let mut parts = case.suites.to_vec();
+                parts.push(case.name);
+                format!("{}::{}", p.name, parts.join(" > "))
+            })?);
+        }
+        for json in reports.read_all("json") {
+            found.extend(runners::parse(&json, &p.name, &p.dir)?);
+        }
+        Ok((reports, out, found))
     }
 }
 
@@ -721,6 +774,9 @@ fn find<'a>(packages: &'a [Package], target: &str) -> ToolResult<&'a Package> {
 /// directory, and all of them are read.
 pub(crate) struct Reports {
     dir: PathBuf,
+    /// What has node's own runner run only the tests picked, as it goes at
+    /// the end of `NODE_OPTIONS`.
+    options: String,
 }
 
 /// `report`, with each quotation mark escaped once. Before version 26 Node.js
@@ -851,16 +907,44 @@ export default async function* spulJunit(source) {
 }
 "#;
 
+/// Has node's own runner run only the tests picked.
+const PICK: &str = include_str!("pick.cjs");
+
 /// What a test script is told that its tests' results are named after, so
 /// that the client's `test` can name its runs as `<it>::<test>` too.
 pub(crate) const PACKAGE: &str = "SPUL_PACKAGE";
 
 impl Reports {
     pub(crate) fn new() -> ToolResult<Self> {
+        Reports::picking(None)
+    }
+
+    /// For a run of the tests `pick` is for, with the pattern of the names to
+    /// ask for.
+    fn picking(pick: Option<(&Pick, Option<&str>)>) -> ToolResult<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("spul-junit-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let files = pick.map(|(pick, _)| pick.files.as_slice());
+        let files: Vec<_> = files
+            .unwrap_or_default()
+            .iter()
+            .map(|f| f.to_string_lossy())
+            .collect();
+        let pattern = pick.and_then(|(_, pattern)| pattern);
+        let asked =
+            pick.map(|_| serde_json::json!({ "files": files, "pattern": pattern.unwrap_or("") }));
+        let asked = serde_json::to_value(asked).unwrap_or_default();
+        let mut options = String::new();
+        if pick.is_some() {
+            let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+            let path = dir.join("pick.cjs");
+            options += &format!(" \"--require={}\"", quoted(&path.to_string_lossy()));
+            if let Some(pattern) = pattern {
+                options += &format!(" \"--test-name-pattern=/{}/\"", quoted(pattern));
+            }
+        }
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&dir)?;
             let quoted =
@@ -871,7 +955,15 @@ impl Reports {
             )?;
             std::fs::write(
                 dir.join("ask.mjs"),
-                runners::ASK.replace("__DIR__", &quoted),
+                runners::ASK
+                    .replace("__DIR__", &quoted)
+                    .replace("__PICK__", &asked.to_string()),
+            )?;
+            let node = serde_json::json!({ "files": files, "options": options });
+            std::fs::write(
+                dir.join("pick.cjs"),
+                PICK.replace("__DIR__", &quoted)
+                    .replace("__PICK__", &node.to_string()),
             )
         };
         write().map_err(|e| {
@@ -880,7 +972,7 @@ impl Reports {
                 dir.display()
             ))
         })?;
-        Ok(Reports { dir })
+        Ok(Reports { dir, options })
     }
 
     /// The reporter module, as a percent-encoded file URL node accepts on
@@ -910,6 +1002,13 @@ impl Reports {
     /// Every non-empty JUnit report the script's runs wrote, oldest first.
     pub(crate) fn read(&self) -> Vec<String> {
         self.read_all("xml").into_iter().map(quotes_once).collect()
+    }
+
+    /// Whether a runner that reports here ran, also if it had no tests.
+    fn any(&self) -> bool {
+        ["xml", "json", "none"]
+            .iter()
+            .any(|kind| !self.read_all(kind).is_empty())
     }
 
     /// Those of the files ending in `kind`.
@@ -1584,6 +1683,7 @@ mod tests {
     fn the_reporter_url_escapes_what_a_url_would_misread() {
         let reports = Reports {
             dir: PathBuf::from("/tmp/p q%r#s"),
+            options: String::new(),
         };
         assert_eq!(
             reports.reporter_url(),
@@ -1606,7 +1706,7 @@ mod tests {
         let params = spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::All,
             filter: Some("npm:@x/a".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         // The script's own output is one of the package's inputs, so read
         // the hash before it runs.
@@ -1752,7 +1852,7 @@ mod tests {
         let params = TestRunParams {
             selection,
             filter: Some("npm:@x/lib".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         let report = Driver::for_repo(root).test(&params).unwrap();
         report.items[0].outcome

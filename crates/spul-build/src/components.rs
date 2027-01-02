@@ -45,6 +45,7 @@ use spul_protocol::{
 
 use crate::driver::Config;
 use crate::npm::{Npm, Reports};
+use crate::pick::{covers_too_little, Pick};
 use crate::world::{closure, normalize};
 use crate::{
     angular, files, junit, vite, workers, BuildAdapter, Commands, Target, TargetKind, Timed,
@@ -682,8 +683,11 @@ impl Components {
         c: &Component,
         dep_hash: Option<&str>,
         at_once: Option<usize>,
+        pick: Option<&Pick>,
     ) -> ToolResult<Vec<RunItem>> {
-        let tests = c.tests.clone().unwrap_or_default();
+        let root = normalize(&self.root);
+        let mut tests = c.tests.clone().unwrap_or_default();
+        tests.retain(|t| pick.map_or(true, |p| p.keeps_file(&normalize(&root.join(t)))));
         if tests.is_empty() {
             return Ok(Vec::new());
         }
@@ -693,8 +697,14 @@ impl Components {
         }
         let reports = Reports::new()?;
         let mut cmd = Command::new("node");
-        cmd.arg("--test")
-            .arg(format!("--test-reporter={}", reports.reporter_url()))
+        cmd.arg("--test");
+        // A test that another makes runs only if that one does, so each name's
+        // outermost suite or test is asked for.
+        let pattern = pick.and_then(|p| p.outermost(target).or_else(|| p.pattern(target)));
+        if let Some(pattern) = pattern {
+            cmd.arg(format!("--test-name-pattern=/{pattern}/"));
+        }
+        cmd.arg(format!("--test-reporter={}", reports.reporter_url()))
             .arg("--test-reporter-destination=stdout")
             .args(at_once.map(|n| format!("--test-concurrency={n}")))
             .args(&tests)
@@ -715,7 +725,14 @@ impl Components {
                 format!("{target}::{}", parts.join(" > "))
             })?);
         }
-        if found.is_empty() {
+        if let Some(pick) = pick {
+            // One that is not picked can have run too, and failed.
+            let told = found.iter().any(|i| i.outcome == ItemOutcome::Fail);
+            found.retain(|i| pick.keeps(i, &root));
+            if !out.status.success() && !told && !covers_too_little(&out) {
+                found.push(item(target, ItemOutcome::Fail, Some(failure(&out))));
+            }
+        } else if found.is_empty() {
             found.push(if out.status.success() {
                 item(target, ItemOutcome::Pass, None)
             } else {
@@ -754,7 +771,7 @@ impl Components {
     /// Builds the pages one after the other, as they can share what they are
     /// built from, and then runs the tests side by side. Each node's time is
     /// that of its own page and tests.
-    fn test_all(&self, nodes: &[(&[String], Option<&str>)]) -> Vec<Timed> {
+    fn test_all(&self, nodes: &[(&[String], Option<&str>)], pick: Option<&Pick>) -> Vec<Timed> {
         let (mut pages, mut mounted) = (Vec::new(), 0);
         for (targets, hash) in nodes {
             let start = Instant::now();
@@ -776,7 +793,9 @@ impl Components {
                 let mut items = Vec::new();
                 for (target, c) in all {
                     match c {
-                        Ok(c) => items.extend(self.run_tests(target, c, nodes[i].1, at_once)?),
+                        Ok(c) => {
+                            items.extend(self.run_tests(target, c, nodes[i].1, at_once, pick)?)
+                        }
                         Err(why) => items.push(why.clone()),
                     }
                 }
@@ -923,7 +942,7 @@ impl BuildAdapter for Components {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        let mut ran = self.test_all(&[(targets, None)]);
+        let mut ran = self.test_all(&[(targets, None)], None);
         ran.remove(0).0
     }
 
@@ -941,7 +960,25 @@ impl BuildAdapter for Components {
     fn test_timed_nodes(&self, nodes: &[&[String]], hashes: &[&str]) -> Vec<Timed> {
         let hashes = hashes.iter().map(|hash| Some(*hash));
         let nodes: Vec<_> = nodes.iter().copied().zip(hashes).collect();
-        self.test_all(&nodes)
+        self.test_all(&nodes, None)
+    }
+
+    /// Each component's test files, which can be among those of a package.
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        let root = normalize(&self.root);
+        let config = self.config()?;
+        let tests = config.iter().flat_map(|(name, c)| {
+            let files = c.tests.iter().flatten();
+            files.map(move |t| (format!("{PREFIX}{name}"), t))
+        });
+        Ok(tests
+            .map(|(id, t)| (id, normalize(&root.join(t))))
+            .collect())
+    }
+
+    fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
+        let mut ran = self.test_all(&[(targets, Some(hash))], Some(pick));
+        ran.remove(0).0
     }
 }
 

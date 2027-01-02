@@ -31,6 +31,8 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
+use crate::pick::{covers_too_little, Language, Pick};
+use crate::world::normalize;
 use crate::{files, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "rb:";
@@ -159,7 +161,21 @@ impl BuildAdapter for Ruby {
     }
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
-        self.test_at(targets, None)
+        self.test_at(targets, None, None)
+    }
+
+    fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
+        let projects = self.projects()?;
+        let place = |p: &Project| (p.target(), normalize(&p.dir));
+        Ok(projects.iter().map(place).collect())
+    }
+
+    fn language(&self) -> Language {
+        Language::Ruby
+    }
+
+    fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
+        self.test_at(targets, Some(hash), Some(pick))
     }
 
     /// Each node's tests, with `SPUL_DEP_HASH` set to its hash.
@@ -176,7 +192,7 @@ impl BuildAdapter for Ruby {
 
     fn test_timed_nodes(&self, nodes: &[&[String]], hashes: &[&str]) -> Vec<Timed> {
         one_by_one(nodes, hashes, |targets, hash| {
-            self.test_at(targets, Some(hash))
+            self.test_at(targets, Some(hash), None)
         })
     }
 
@@ -388,7 +404,25 @@ impl Suite {
     }
 }
 
+/// The names to ask a suite for, as a pattern, and its files that are picked.
+type Picked = (Option<String>, Vec<PathBuf>);
+
 impl Suite {
+    /// Its test files that `pick` is for.
+    fn files(&self, p: &Project, pick: &Pick) -> Vec<PathBuf> {
+        let mut files = match self {
+            Suite::RailsTest => p.tests("test", |n| n.ends_with("_test.rb")),
+            Suite::RailsSpec | Suite::Rspec => p.tests("spec", |n| n.ends_with("_spec.rb")),
+            Suite::RakeTest => {
+                let is = |n: &str| n.ends_with(".rb") && !n.ends_with("_helper.rb");
+                [p.tests("test", is), p.tests("spec", is)].concat()
+            }
+            Suite::Files(files) => files.clone(),
+        };
+        files.retain(|f| pick.keeps_file(&normalize(f)));
+        files
+    }
+
     /// Whether its tests are of a framework that Spul reads case by case.
     fn is_read_by_spul(&self, p: &Project) -> bool {
         !matches!(self, Suite::RakeTest | Suite::Files(_)) || p.locks("minitest")
@@ -511,9 +545,14 @@ impl Ruby {
         Ok((!out.status.success()).then(|| format!("bundle install failed: {}", failure(&out))))
     }
 
-    /// Runs the named targets' tests; with `dep_hash`, they see it as
-    /// `SPUL_DEP_HASH`.
-    fn test_at(&self, targets: &[String], dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+    /// Runs the named targets' tests, or those that `pick` is for; with
+    /// `dep_hash`, they see it as `SPUL_DEP_HASH`.
+    fn test_at(
+        &self,
+        targets: &[String],
+        dep_hash: Option<&str>,
+        pick: Option<&Pick>,
+    ) -> ToolResult<Vec<RunItem>> {
         let projects = self.projects()?;
         let mut items = Vec::new();
         for t in targets {
@@ -530,7 +569,21 @@ impl Ruby {
             let mut found = Vec::new();
             // Again: installing may have written the lockfile.
             for suite in Suite::of(p) {
-                found.extend(self.run_suite(p, &suite, dep_hash)?);
+                let files = pick.map(|pick| suite.files(p, pick));
+                if files.as_ref().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                if pick.is_some() && !suite.is_read_by_spul(p) {
+                    return Err(ToolError::NotImplemented(
+                        "running some of the tests of a Ruby project with neither Minitest nor RSpec",
+                    ));
+                }
+                let picked = pick.map(|k| k.pattern(&p.name));
+                let picked = picked.zip(files);
+                found.extend(self.run_suite(p, &suite, dep_hash, picked.as_ref())?);
+            }
+            if let Some(pick) = pick {
+                found.retain(|i| pick.keeps(i, &p.dir));
             }
             found.sort_by(|a, b| a.name.cmp(&b.name));
             items.extend(found);
@@ -543,8 +596,9 @@ impl Ruby {
         p: &Project,
         suite: &Suite,
         dep_hash: Option<&str>,
+        picked: Option<&Picked>,
     ) -> ToolResult<Vec<RunItem>> {
-        let (mut out, mut reported) = self.run_tests(p, suite, dep_hash)?;
+        let (mut out, mut reported) = self.run_tests(p, suite, dep_hash, picked)?;
         // No test ran, so this is no second try at one.
         let mut done = Vec::new();
         while p.is_rails() && !out.status.success() && reported.items.is_empty() {
@@ -559,7 +613,7 @@ impl Ruby {
                 let why = format!("bin/rails {task} failed: {}", failure(&made));
                 return Ok(vec![item(&p.target(), ItemOutcome::Fail, Some(why))]);
             }
-            (out, reported) = self.run_tests(p, suite, dep_hash)?;
+            (out, reported) = self.run_tests(p, suite, dep_hash, picked)?;
         }
         let failed = reported
             .items
@@ -567,7 +621,15 @@ impl Ruby {
             .any(|i| i.outcome == ItemOutcome::Fail);
         // What the command says of its tests as a whole, where their items
         // do not say it.
-        let whole = if !out.status.success() {
+        let whole = if picked.is_some()
+            && reported.ran > 0
+            && (reported.items.is_empty()
+                || reported.finished == reported.ran
+                    && (out.status.success() || covers_too_little(&out)))
+        {
+            // That none has the name, or how much of the code they cover.
+            None
+        } else if !out.status.success() {
             (!failed).then(|| (ItemOutcome::Fail, Some(failure(&out))))
         } else if reported.finished < reported.ran {
             let why = "its tests ended before all of them had run, as `exit` in one does";
@@ -591,6 +653,7 @@ impl Ruby {
         p: &Project,
         suite: &Suite,
         dep_hash: Option<&str>,
+        picked: Option<&Picked>,
     ) -> ToolResult<(Output, Report)> {
         let scratch = Scratch::new()?;
         for (name, text) in REPORTER {
@@ -602,12 +665,43 @@ impl Ruby {
             Suite::RailsTest | Suite::RailsSpec => self.ruby(p),
             _ => self.bundle(p),
         };
+        let short = |f: &PathBuf| f.strip_prefix(&p.dir).unwrap_or(f).to_owned();
+        let picked_files: Option<Vec<PathBuf>> =
+            picked.map(|(_, files)| files.iter().map(short).collect());
+        if let Some((Some(pattern), _)) = picked {
+            cmd.env("SPUL_RUBY_PICK", pattern);
+        }
+        match (suite, &picked_files) {
+            (Suite::RailsTest, Some(files)) => {
+                cmd.args(["bin/rails", "test"]).args(files);
+            }
+            // Rake's task takes the files as one pattern.
+            (Suite::RailsSpec, Some(files)) => {
+                let files: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+                let one = format!("{{{}}}", files.join(",")).replace('\\', "/");
+                cmd.env("SPEC", one);
+            }
+            // A task has its own say about which files it loads, and there
+            // are two kinds: what it loads is picked from.
+            (Suite::RakeTest, _) => {
+                if let Some((_, files)) = picked {
+                    let files: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+                    cmd.env("SPUL_RUBY_FILES", files.join("\n").replace('\\', "/"));
+                }
+            }
+            _ => {}
+        }
         match suite {
+            Suite::RailsTest if picked.is_some() => &mut cmd,
             Suite::RailsTest => cmd.args(["bin/rails", "test:all"]),
             Suite::RailsSpec => cmd.args(["bin/rails", "spec"]),
             Suite::RakeTest => cmd.args(["exec", "rake", "test"]),
-            Suite::Rspec => cmd.args(["exec", "rspec"]),
+            Suite::Rspec => {
+                cmd.args(["exec", "rspec"]);
+                cmd.args(picked_files.iter().flatten())
+            }
             Suite::Files(files) => {
+                let files = picked.map_or(files, |(_, files)| files);
                 cmd.args(["exec", "ruby", "-Ilib", "-Itest", "-Ispec", "-e", LOAD]);
                 // Short, as a command line on Windows has to be.
                 cmd.args(files.iter().map(|f| f.strip_prefix(&p.dir).unwrap_or(f)))

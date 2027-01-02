@@ -105,7 +105,7 @@ fn run_all(driver: &Driver) {
         .test(&TestRunParams {
             selection: Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
 }
