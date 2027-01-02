@@ -20,7 +20,7 @@ const MISSPELT: u8 = 3;
 const OTHER: u8 = 4;
 
 /// The elements of `tree` closest to `locator`, which matches none of them:
-/// those with a name like the one it asks for first, and then the others of
+/// those with a name like the one it asks for, or if there are none, all of
 /// its role. Each has the shortest locator that picks it alone. Hidden
 /// elements and those without a name are left out.
 pub fn closest(tree: &Node, locator: &Locator) -> Vec<Candidate> {
@@ -51,6 +51,9 @@ pub fn closest(tree: &Node, locator: &Locator) -> Vec<Candidate> {
     });
     // Equals stay in the order of the page.
     found.sort_by_key(|(rank, ..)| *rank);
+    if found.first().is_some_and(|(rank, ..)| rank.0 < OTHER) {
+        found.retain(|(rank, ..)| rank.0 < OTHER);
+    }
     found
         .into_iter()
         .take(MOST)
