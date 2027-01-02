@@ -18,7 +18,7 @@ use spul_semantic::{Look, Place, Resolution};
 use crate::{
     closest,
     diff::diff,
-    filling, keys,
+    filling, keys, tick,
     upload::{self, File},
     view::{
         centre, clip, cut, cut_part, inside, over_frame, pages, seen_around, shown, Around, Cut,
@@ -69,10 +69,7 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if matches!(
-        params.intent,
-        Intent::Drag | Intent::Check | Intent::Uncheck
-    ) {
+    if params.intent == Intent::Drag {
         return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
@@ -147,6 +144,23 @@ pub(crate) async fn perform(
             Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
         };
+        match tick::to_press(target, params.intent) {
+            Ok(true) => {}
+            Ok(false) => {
+                check_visible(target, params.intent, session)?;
+                break Aim {
+                    target: target.id.clone(),
+                    ancestors: ancestors(&root, &target.id),
+                    role: target.role.clone(),
+                    name: target.name.clone(),
+                    point: None,
+                    is_select: false,
+                    document,
+                    frame: InFrame::of(&actor.tree.place(&target.id)),
+                };
+            }
+            Err(why) => return Err(not_actionable(why, session)),
+        }
         check_actionable(target, params.intent, session)?;
 
         // What is out of view is brought there in the page or the frame it is in.
@@ -329,6 +343,8 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        // It is as asked already.
+        Intent::Check | Intent::Uncheck if aim.point.is_none() => false,
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
             press(actor, &aim, session, &cause).await?
         }
@@ -353,7 +369,7 @@ pub(crate) async fn perform(
             }
             // The probe marks no pointer move, and a browser sends none
             // when the pointer is already there: ask it to mark this one.
-            mark(actor).await?;
+            mark_where(actor, &aim).await?;
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
@@ -376,6 +392,13 @@ pub(crate) async fn perform(
     } = look?;
     let (first_document, from_version, before) =
         first.expect("the loop takes at least one snapshot");
+    let unticked = match params.intent {
+        Intent::Check | Intent::Uncheck if aim.point.is_some() => {
+            let page = (&after, &document);
+            not_ticked(actor, page, &aim, params, &mut chosen)?
+        }
+        _ => None,
+    };
     let diff = if navigated || followed || document != first_document {
         // A new page: its probe numbered its nodes afresh, so ids shared
         // with the last page mean nothing. The whole new tree, alone.
@@ -390,6 +413,9 @@ pub(crate) async fn perform(
     actor
         .timeline
         .append(Stream::Tree, Some(&cause), json!({ "diff": diff }))?;
+    if let Some(why) = unticked {
+        return Err(not_actionable(why, session));
+    }
 
     Ok(ActPerformResult {
         outcome: Outcome::Pass,
@@ -399,6 +425,45 @@ pub(crate) async fn perform(
         handles: None,
         downloads: None,
     })
+}
+
+/// Why the box that was pressed is not as asked, on the settled page, or that
+/// it is not there to tell. The page may have drawn it again, or have led to
+/// another page that has it. The node pressed can by now be another item's, in
+/// a list drawn again in place, so it is looked up as at first.
+fn not_ticked(
+    actor: &Actor<'_>,
+    (root, document): (&Node, &Option<String>),
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+) -> ActResult<Option<String>> {
+    let locator = params.locator()?;
+    // A handle names a node of the page, or of the frame's, it was read from.
+    let new_page = *document != aim.document
+        || (aim.frame.is_some() && InFrame::of(&actor.tree.place(&aim.target)) != aim.frame);
+    let now = if new_page && by_handle(locator) {
+        None
+    } else {
+        let session = params.session.as_str();
+        match choose(actor, root, document, locator, session, chosen) {
+            Ok(node) => Some(node),
+            Err(e) if e.data.kind == ErrorKind::ToolError => return Err(e),
+            Err(_) => None,
+        }
+    };
+    Ok(match now {
+        Some(node) => tick::still(node, params.intent),
+        None => Some(format!(
+            "{} \"{}\" was pressed, but it is no longer there, so nothing says whether it is \
+             checked; use tap where that is what the app does",
+            aim.role, aim.name
+        )),
+    })
+}
+
+fn by_handle(l: &Locator) -> bool {
+    l.handle.is_some() || l.within.as_deref().is_some_and(by_handle)
 }
 
 /// Asks the probe to mark an input it cannot see for itself.
@@ -667,7 +732,7 @@ async fn choose_with_keys(
         }
         // The page hears nothing if the option was chosen already.
         if marks == 0 {
-            mark(actor).await?;
+            mark_where(actor, aim).await?;
         }
         let settled = settle_and_log(actor, marks.max(1), Some(cause)).await?;
         if landed_elsewhere(&settled, aim) {
@@ -929,20 +994,28 @@ fn disabled(n: &Node, session: &str) -> Error {
     not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
-fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
-    if !visible(n) {
-        // Pages often hide the browser's own file input behind a label.
-        let instead = match intent {
-            Intent::Upload => {
-                ": upload to what a person presses instead, such as the text of its label"
-            }
-            _ => "",
-        };
-        return Err(not_actionable(
-            format!("{} is not visible{instead}", describe(n)),
-            session,
-        ));
+fn check_visible(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
+    if visible(n) {
+        return Ok(());
     }
+    // Pages often hide the browser's own box or file input behind a label.
+    let hint = match intent {
+        Intent::Check | Intent::Uncheck => {
+            "; one that the page hides behind its own drawing cannot be pressed yet"
+        }
+        Intent::Upload => {
+            ": upload to what a person presses instead, such as the text of its label"
+        }
+        _ => "",
+    };
+    Err(not_actionable(
+        format!("{} is not visible{hint}", describe(n)),
+        session,
+    ))
+}
+
+fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
+    check_visible(n, intent, session)?;
     if intent == Intent::Upload && has(&n.states, "disabled") {
         return Err(disabled(n, session));
     }

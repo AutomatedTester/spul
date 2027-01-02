@@ -2495,12 +2495,15 @@ var __spulIdle = (() => {
       code.ended(url, loaded);
       return null;
     };
-    registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
+    registerIdleHandlers(probe, tracker, (reason) => {
+      tracker.mark(reason);
+      if (inFrame && !runsTasks) top.postMessage({ spulFrame: [] }, "*");
+    });
     return tracker;
   }
-  function registerIdleHandlers(probe, tracker, marks = () => true) {
+  function registerIdleHandlers(probe, tracker, mark = (reason) => tracker.mark(reason)) {
     probe.handlers["mark"] = (command) => {
-      if (marks()) tracker.mark(command.reason ?? INPUT);
+      mark(command.reason ?? INPUT);
       return null;
     };
     probe.handlers["navigation.ended"] = (command) => {

@@ -2717,8 +2717,11 @@ export function startIdle(
     code.ended(url, loaded);
     return null;
   };
-  // A frame that may not run scripts would never take a mark back.
-  registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
+  registerIdleHandlers(probe, tracker, (reason) => {
+    tracker.mark(reason);
+    // A frame that may not run scripts never takes its mark back.
+    if (inFrame && !runsTasks) top.postMessage({ spulFrame: [] }, "*");
+  });
   return tracker;
 }
 
@@ -2731,16 +2734,16 @@ export type ProbeHandlers = ProbeGlobal;
  * it may have been told nothing of (`lifecycle`), and
  * `navigation.ended` says that no page is coming from a URL, for the page or
  * for a frame in it. Both reply null. A frame's mark holds the page around it
- * until the frame has looked at what it has pending. `marks` says whether
- * this document can.
+ * until the frame has looked at what it has pending. `mark` takes one in
+ * the document.
  */
 export function registerIdleHandlers(
   probe: ProbeHandlers,
   tracker: IdleTracker,
-  marks: () => boolean = () => true,
+  mark: (reason: string) => void = (reason) => tracker.mark(reason),
 ): void {
   probe.handlers["mark"] = (command) => {
-    if (marks()) tracker.mark((command as { reason?: string }).reason ?? INPUT);
+    mark((command as { reason?: string }).reason ?? INPUT);
     return null;
   };
   probe.handlers["navigation.ended"] = (command) => {
