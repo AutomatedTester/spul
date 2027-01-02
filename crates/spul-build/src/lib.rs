@@ -167,6 +167,10 @@ pub trait BuildAdapter: Send + Sync {
     fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
         Ok(Vec::new())
     }
+    /// What those tests are written in.
+    fn language(&self) -> pick::Language {
+        pick::Language::JavaScript
+    }
     /// Runs the tests of one node, given as its targets, that `pick` is for,
     /// with its dependency hash as in
     /// [`test_hashed_nodes`](Self::test_hashed_nodes). What is not of them is
