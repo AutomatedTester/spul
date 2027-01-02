@@ -14,12 +14,16 @@
 //! - `world:table` stands for the `[world]` table itself, so a changed
 //!   device, clock, seed or inline fixture changes it.
 //!
-//! A target whose tests run in the world says so in its `[build]` entry
-//! (`world = true`). It then depends on `world:table`, every file fixture,
+//! A target's tests run in the world when they use Spul, which the npm and
+//! components adapters tell by a dependency on `world:table`, or when its
+//! `[build]` entry has `world = true`; `world = false` there says that they do
+//! not. It then depends on `world:table`, every file fixture,
 //! and each snapshot its tests can start from: the default `snapshot`, and
 //! the `snapshot` of each override whose `tests` glob can match one of its
 //! tests. So a changed setup function reruns exactly the targets that can
-//! use it. World nodes are never built or tested themselves.
+//! use it. Tests in another package than the app reach its code only this way:
+//! by the slice that runs it, or the fixture that serves what it builds.
+//! World nodes are never built or tested themselves.
 //!
 //! [`snapshot_inputs`]: spul_protocol::world::snapshot_inputs
 
@@ -204,16 +208,30 @@ pub(crate) fn building_package(
     let dir = above
         .filter(|dir| dir.join("package.json").is_file())
         .find(|dir| writes(&root, dir, &path))?;
+    package_at(&root, dir, &manifest_at(dir)?, known)
+}
+
+/// The `package.json` in `dir`, where there is one that can be read.
+pub(crate) fn manifest_at(dir: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
-    let manifest: serde_json::Value =
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// The known npm target (`npm:<name>`) of the package in `dir`, which has
+/// this `manifest`. `root` is normalized, as `dir` is.
+pub(crate) fn package_at(
+    root: &Path,
+    dir: &Path,
+    manifest: &serde_json::Value,
+    known: &BTreeSet<String>,
+) -> Option<String> {
     let name = manifest["name"].as_str().filter(|name| !name.is_empty());
     let name = name.map(str::to_owned).or_else(|| {
         let name = dir.file_name()?;
         Some(name.to_string_lossy().into_owned())
     })?;
     // One of several of its name is called by its place as well.
-    let place = dir.strip_prefix(&root).unwrap_or(dir);
+    let place = dir.strip_prefix(root).unwrap_or(dir);
     let place = place.to_string_lossy().replace('\\', "/");
     let ids = [format!("npm:{name}@{place}"), format!("npm:{name}")];
     ids.into_iter().find(|id| known.contains(id))

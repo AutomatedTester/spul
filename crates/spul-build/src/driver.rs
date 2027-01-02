@@ -336,6 +336,10 @@ impl Driver {
     /// skipped with the failure as the reason, so one cause reads as one
     /// failure. A tool error blocks nothing, as it says nothing of the code.
     /// `all`, the check before a merge, runs everything whatever fails.
+    ///
+    /// Tests can open what another package builds, so that is built first,
+    /// unless it is as its last build left it. Tests of an app that does not
+    /// build fail, with that as the reason.
     pub fn test(&self, params: &TestRunParams) -> ToolResult<Report> {
         let filter = Filter::new(params.filter.as_deref().unwrap_or_default());
         let (graph, owner) = self.plan()?;
@@ -409,6 +413,20 @@ impl Driver {
                 }
                 runs.retain(|_, nodes| !nodes.is_empty());
             }
+            let nodes = runs.values().flatten().map(|(_, node)| *node);
+            let unbuilt = self.build_below(&graph, &owner, nodes);
+            for nodes in runs.values_mut() {
+                nodes.retain(|(slot, node)| {
+                    let Some(item) = unbuilt.get(&node.id) else {
+                        return true;
+                    };
+                    results.nodes.remove(&node.id);
+                    results.blocked.remove(&node.id);
+                    slots[*slot] = Some(vec![item.clone()]);
+                    false
+                });
+            }
+            runs.retain(|_, nodes| !nodes.is_empty());
             // Each adapter gets all its nodes at once, so a tool that can
             // share one build and one pool of workers across them does, and
             // the adapters run side by side: Rust tests and npm tests do not
@@ -545,6 +563,68 @@ impl Driver {
             .items,
         );
         Ok(Report::from_items(items))
+    }
+
+    /// Builds what the tests of `nodes` run on that testing them does not
+    /// build: the targets they depend on whose adapter
+    /// [leaves output](BuildAdapter::leaves_output). Gives what to report of
+    /// each node that cannot be tested, as one of those did not build.
+    fn build_below<'n>(
+        &self,
+        graph: &Graph,
+        owner: &BTreeMap<String, usize>,
+        nodes: impl Iterator<Item = &'n crate::graph::Node>,
+    ) -> BTreeMap<String, RunItem> {
+        let mut below: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for node in graph.nodes() {
+            let mut all = BTreeSet::new();
+            for dep in &node.deps {
+                all.insert(dep.as_str());
+                all.extend(&below[dep.as_str()]);
+            }
+            below.insert(&node.id, all);
+        }
+        let nodes: Vec<_> = nodes.collect();
+        let wanted: BTreeSet<&str> = nodes.iter().flat_map(|n| &below[&*n.id]).copied().collect();
+        let members = wanted.iter().filter_map(|id| graph.node(id));
+        let members = members.flat_map(|node| &node.members);
+        let leaves = |t: &&String| {
+            owner
+                .get(*t)
+                .is_some_and(|i| self.adapters[*i].leaves_output())
+        };
+        let targets: Vec<String> = members.filter(leaves).cloned().collect();
+        // Why each node that did not build did not.
+        let mut unbuilt: BTreeMap<&str, RunItem> = BTreeMap::new();
+        for ((_, index), mine) in in_turns(graph, owner, &targets) {
+            let of = |t: &str| graph.node_of(t).expect("a node of the graph");
+            let hashes: Vec<&str> = mine.iter().map(|t| of(t).hash.as_str()).collect();
+            let items = match self.adapters[index].build_hashed(&mine, &hashes) {
+                Ok(items) => items,
+                Err(e) => mine.iter().map(|t| tool_error(t, &e)).collect(),
+            };
+            for item in items {
+                let failed = matches!(item.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
+                if let Some(node) = graph.node_of(&item.name).filter(|_| failed) {
+                    unbuilt.entry(&node.id).or_insert(item);
+                }
+            }
+        }
+        let first = |node: &crate::graph::Node| {
+            // In dependency order: what failed first is the cause.
+            let cause = graph.nodes().find(|n| {
+                below[&*node.id].contains(n.id.as_str()) && unbuilt.contains_key(n.id.as_str())
+            })?;
+            let item = &unbuilt[&*cause.id];
+            let why = item.reason.as_deref().unwrap_or("its build failed");
+            Some(RunItem {
+                name: node.id.clone(),
+                reason: Some(format!("{} did not build: {why}", item.name)),
+                ..item.clone()
+            })
+        };
+        let found = nodes.iter().filter_map(|n| Some((n.id.clone(), first(n)?)));
+        found.collect()
     }
 
     /// The graph, and which adapter owns each target.
@@ -816,7 +896,9 @@ impl<'a> Watcher<'a> {
 /// inputs = ["spec"]          # files or directories, from the repo root
 /// deps = ["npm:@spul/x"]    # extra edges, such as across ecosystems
 /// env = ["SPUL_BIN"]        # variables whose values feed the hash
-/// world = true               # its tests run in the [world]: see crate::world
+/// world = true               # its tests run in the [world], which Spul tells
+///                            # by itself of those that import its client:
+///                            # see crate::world
 /// ```
 ///
 /// The `[world]` table (`spec/world.md`) adds the world's nodes; see
@@ -853,9 +935,10 @@ pub(crate) struct TargetConfig {
     deps: Vec<String>,
     #[serde(default)]
     env: Vec<String>,
-    /// The target's tests run in the `[world]`.
+    /// Whether the target's tests run in the `[world]`. When absent, its
+    /// adapter says.
     #[serde(default)]
-    world: bool,
+    world: Option<bool>,
 }
 
 impl Config {
@@ -878,7 +961,7 @@ impl Config {
     /// Whether the graph has world nodes: there is a `[world]` table, or a
     /// target runs its tests in the world.
     fn uses_world(&self) -> bool {
-        self.world.is_some() || self.build.targets.values().any(|t| t.world)
+        self.world.is_some() || self.build.targets.values().any(|t| t.world == Some(true))
     }
 
     pub(crate) fn services(&self) -> ServicesConfig {
@@ -891,10 +974,15 @@ impl Config {
 
     /// `recording`: the daemon the tests run on, or start, records tapes.
     fn apply(&self, root: &Path, targets: &mut [Target], recording: bool) -> ToolResult<()> {
-        // A fixture that a target builds needs no edge back to it: that
-        // would make one node of the two.
-        let builds = |t: &Target| t.id.starts_with(world::FIXTURE) && !t.deps.is_empty();
-        let fixtures: Vec<Target> = targets.iter().filter(|t| builds(t)).cloned().collect();
+        let mut in_world: BTreeSet<String> = BTreeSet::new();
+        for t in targets.iter_mut() {
+            let uses_spul = t.deps.iter().any(|d| d == world::TABLE);
+            t.deps.retain(|d| d != world::TABLE);
+            let said = self.build.targets.get(&t.id).and_then(|c| c.world);
+            if said.unwrap_or(uses_spul && self.world.is_some()) {
+                in_world.insert(t.id.clone());
+            }
+        }
         for (id, extra) in &self.build.targets {
             let t = targets.iter_mut().find(|t| &t.id == id).ok_or_else(|| {
                 ToolError::Internal(format!("spul.toml names unknown target {id}"))
@@ -913,26 +1001,6 @@ impl Config {
                 }
             }
             t.deps.extend(extra.deps.iter().cloned());
-            if extra.world {
-                let world = self.world.clone().unwrap_or_default();
-                let mut used = world::used_by(&world, id);
-                for fixture in fixtures.iter().filter(|f| f.deps.contains(id)) {
-                    if used.contains(&fixture.id) {
-                        used.retain(|u| *u != fixture.id);
-                        t.inputs.extend(fixture.inputs.iter().cloned());
-                        t.deps
-                            .extend(fixture.deps.iter().filter(|d| *d != id).cloned());
-                    }
-                }
-                t.deps.extend(used);
-                let slices = services::used_by(&world, &self.services(), id)?;
-                t.deps.extend(slices);
-                // Real services answer its tests, or they skip, so what
-                // they find says nothing of a run from tapes.
-                if recording {
-                    t.stamps.push("records tapes".into());
-                }
-            }
             for var in &extra.env {
                 t.stamps.push(match std::env::var(var) {
                     Ok(v) => format!("env {var}={v}"),
@@ -940,7 +1008,80 @@ impl Config {
                 });
             }
         }
+        if in_world.is_empty() {
+            return Ok(());
+        }
+        let world = self.world.clone().unwrap_or_default();
+        let config = self.services();
+        let known: BTreeSet<String> = targets.iter().map(|t| t.id.clone()).collect();
+        let mut all: BTreeMap<String, Target> =
+            targets.iter().map(|t| (t.id.clone(), t.clone())).collect();
+        for id in &in_world {
+            let slices = services::used_by(&world, &config, id)?;
+            let packages = services::built_by(root, &config, &slices, &known);
+            for used in world::used_by(&world, id).iter().chain(&slices) {
+                depend(&mut all, id, used);
+            }
+            // The services' nodes have their code already, so one that
+            // needs this target in turn is only not built before its tests.
+            for package in packages {
+                if !reaching(&all, &package).contains(id) {
+                    depend(&mut all, id, &package);
+                }
+            }
+            // Real services answer its tests, or they skip, so what
+            // they find says nothing of a run from tapes.
+            if recording {
+                let t = all.get_mut(id).expect("a target");
+                t.stamps.push("records tapes".into());
+            }
+        }
+        for t in targets.iter_mut() {
+            *t = all.remove(&t.id).unwrap_or_else(|| t.clone());
+        }
         Ok(())
+    }
+}
+
+/// `id` and all it depends on, directly or not.
+fn reaching(targets: &BTreeMap<String, Target>, id: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::from([id.to_owned()]);
+    let mut todo = vec![id.to_owned()];
+    while let Some(id) = todo.pop() {
+        for dep in targets.get(&id).iter().flat_map(|t| &t.deps) {
+            if found.insert(dep.clone()) {
+                todo.push(dep.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Has the target `id` depend on `used`. Where that needs the target in turn,
+/// as the fixture that serves what a package builds needs the package, an edge
+/// would make one node of them all. The target then takes as its own the files
+/// of what is between them, and depends on the rest.
+fn depend(targets: &mut BTreeMap<String, Target>, id: &str, used: &str) {
+    let below = reaching(targets, used);
+    if !below.contains(id) {
+        targets
+            .get_mut(id)
+            .expect("a target")
+            .deps
+            .push(used.into());
+        return;
+    }
+    let (between, beside): (BTreeSet<String>, BTreeSet<String>) = below
+        .into_iter()
+        .filter(|other| other != id)
+        .partition(|other| reaching(targets, other).contains(id));
+    let taken: Vec<Target> = between.iter().map(|other| targets[other].clone()).collect();
+    let target = targets.get_mut(id).expect("a target");
+    for other in taken {
+        target.inputs.extend(other.inputs);
+        target.stamps.extend(other.stamps);
+        let deps = other.deps.into_iter().filter(|d| beside.contains(d));
+        target.deps.extend(deps);
     }
 }
 

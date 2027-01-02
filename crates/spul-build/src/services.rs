@@ -33,7 +33,9 @@ use spul_protocol::{
     world::{TapesDecl, World},
 };
 
-use crate::world::{building_package, closure, normalize, reaches, setup_module};
+use crate::world::{
+    building_package, closure, manifest_at, normalize, package_at, reaches, setup_module,
+};
 use crate::{components::is_root_tape, files, Target, TargetKind};
 
 /// The id prefix of a service's node.
@@ -139,6 +141,39 @@ pub fn used_by(world: &World, config: &ServicesConfig, target: &str) -> ToolResu
                 "spul.toml: [world] names slice {name} for its tests, which [slices] does not \
                  declare"
             )))
+        })
+        .collect()
+}
+
+/// The npm packages with a build script that the services of `slices` are
+/// part of. A service can run what that script writes, and its node goes by
+/// the sources alone.
+pub(crate) fn built_by(
+    root: &Path,
+    config: &ServicesConfig,
+    slices: &[String],
+    known: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let root = normalize(root);
+    let named = slices.iter().filter_map(|slice| {
+        let name = slice.strip_prefix(SLICE)?;
+        Some(&config.slices.as_ref()?.get(name)?.services)
+    });
+    let services = named
+        .flatten()
+        .filter_map(|name| config.services.as_ref()?.get(name));
+    services
+        .filter_map(|service| {
+            let dir = normalize(&root.join(service.dir.as_deref().unwrap_or(".")));
+            // It may be written by the build, and not be there yet.
+            if let Some(package) = building_package(&root, &dir.join("built"), known) {
+                return Some(package);
+            }
+            let mut above = dir.ancestors().take_while(|d| d.starts_with(&root));
+            let dir = above.find(|d| d.join("package.json").is_file())?;
+            let manifest = manifest_at(dir)?;
+            manifest["scripts"]["build"].as_str()?;
+            package_at(&root, dir, &manifest, known)
         })
         .collect()
 }

@@ -21,7 +21,7 @@ use crate::built::{Built, Files};
 use crate::driver::Config;
 use crate::output::Written;
 use crate::projects::{self, Manager, Package};
-use crate::world::{normalize, resolve, Modules};
+use crate::world::{self, normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 /// Files at a project's root that feed the hash of each of its packages:
@@ -43,6 +43,10 @@ pub const ROOT_INPUTS: &[&str] = &[
 /// The scripts that run a package's tests, the first it has: some starters,
 /// such as Vue's, leave `test` for the person to choose.
 const TEST: &[&str] = &["test", "test:unit"];
+
+/// The packages a test that uses Spul imports from: the one people install, and
+/// the client it is made of.
+const CLIENTS: &[&str] = &["@spul/test", "@spul/client"];
 
 /// The names starters give the script that checks types.
 const TYPECHECK: &[&str] = &["typecheck", "type-check", "check-types"];
@@ -100,16 +104,29 @@ impl BuildAdapter for Npm {
                 |node| format!("node {}", String::from_utf8_lossy(&node.stdout).trim()),
             );
         let tree = Tree::new(&self.root, &packages);
+        let read = packages.iter().map(|p| tree.reads(p));
+        let read = read.collect::<ToolResult<Vec<_>>>()?;
+        let ids = packages.iter().map(|p| format!("{PREFIX}{}", p.name));
+        let using = using_spul(&ids.zip(&read).collect());
         packages
             .iter()
-            .map(|p| {
-                let (mut inputs, deps) = tree.reads(p)?;
+            .zip(read)
+            .map(|(p, read)| {
+                let Reads {
+                    files: mut inputs,
+                    mut deps,
+                    ..
+                } = read;
+                let id = format!("{PREFIX}{}", p.name);
+                if using.contains(&id) && p.manifest.script(TEST).is_some() {
+                    deps.insert(world::TABLE.into());
+                }
                 let shared = ROOT_INPUTS.iter().map(|f| p.project.join(f));
                 inputs.extend(shared.filter(|f| f.is_file()));
                 inputs.sort();
                 inputs.dedup();
                 Ok(Target {
-                    id: format!("{PREFIX}{}", p.name),
+                    id,
                     kind: if p.manifest.bin {
                         TargetKind::Binary
                     } else {
@@ -135,6 +152,10 @@ impl BuildAdapter for Npm {
             .zip(hashes.iter().copied())
             .collect();
         self.build_at(targets, |t| hashes.get(t).copied())
+    }
+
+    fn leaves_output(&self) -> bool {
+        true
     }
 
     fn build_again(&self, targets: &[String]) {
@@ -203,6 +224,32 @@ pub(crate) fn writes(root: &Path, dir: &Path, path: &Path) -> bool {
     Written::of(root, dir).holds(path)
 }
 
+/// What a package reads.
+struct Reads {
+    files: Vec<PathBuf>,
+    /// The targets it depends on.
+    deps: BTreeSet<String>,
+    /// Whether it has Spul's client, by its manifest or its imports.
+    spul: bool,
+}
+
+/// Those of the targets that have Spul's client, or that depend on one that
+/// does: a package of helpers can open the app for its tests.
+fn using_spul(read: &BTreeMap<String, &Reads>) -> BTreeSet<String> {
+    let has = read.iter().filter(|(_, r)| r.spul);
+    let mut using: BTreeSet<String> = has.map(|(id, _)| id.clone()).collect();
+    loop {
+        let more = read
+            .iter()
+            .filter(|(id, r)| !using.contains(*id) && r.deps.iter().any(|dep| using.contains(dep)));
+        let more: Vec<String> = more.map(|(id, _)| id.clone()).collect();
+        if more.is_empty() {
+            return using;
+        }
+        using.extend(more);
+    }
+}
+
 /// The packages of a repository, to say what each reads. What is found out
 /// for one is used again for the next.
 struct Tree<'p> {
@@ -243,7 +290,7 @@ impl<'p> Tree<'p> {
 
     /// The files of `p`, those elsewhere in the repository that it takes by
     /// their path, and the targets that it declares or its sources import.
-    fn reads(&self, p: &Package) -> ToolResult<(Vec<PathBuf>, BTreeSet<String>)> {
+    fn reads(&self, p: &Package) -> ToolResult<Reads> {
         // Those installed with it are linked to it by name. Any other package
         // of a name here comes from the registry.
         let beside = self.packages.iter().filter(|b| b.project == p.project);
@@ -265,6 +312,11 @@ impl<'p> Tree<'p> {
             .declared()
             .filter_map(|(name, _)| names.get(name).cloned())
             .collect();
+        // It may go by another name here.
+        let mut spul = p.manifest.declared().any(|(name, wanted)| {
+            let real = wanted.strip_prefix("npm:").and_then(package_version);
+            CLIENTS.contains(&real.unwrap_or(name))
+        });
         // What its manifest takes from a directory, whatever it is called.
         for (_, wanted) in p.manifest.declared() {
             let kinds = ["file:", "link:", "portal:"];
@@ -291,8 +343,9 @@ impl<'p> Tree<'p> {
             for spec in imports(&text) {
                 // By name it is the package as built, wherever an editor is
                 // told to look for its sources.
-                if let Some(id) = package_of(&spec).and_then(|name| names.get(name)) {
-                    deps.insert(id.clone());
+                if let Some(name) = package_of(&spec) {
+                    spul |= CLIENTS.contains(&name);
+                    deps.extend(names.get(name).cloned());
                 }
                 let mut paths = self.modules.aliases.paths(dir, &spec);
                 if spec.starts_with('.') {
@@ -327,11 +380,12 @@ impl<'p> Tree<'p> {
         if !outside.is_empty() {
             let (read, imported) = self.modules.closure(outside);
             files.extend(read);
+            spul |= CLIENTS.iter().any(|client| imported.contains(*client));
             let imported = imported.iter();
             deps.extend(imported.filter_map(|name| names.get(name.as_str()).cloned()));
         }
         deps.remove(&format!("{PREFIX}{}", p.name));
-        Ok((files, deps))
+        Ok(Reads { files, deps, spul })
     }
 }
 
@@ -588,7 +642,7 @@ impl Npm {
         let mut direct = BTreeMap::new();
         for p in packages {
             let id = format!("{PREFIX}{}", p.name);
-            let (_, mut deps) = tree.reads(p)?;
+            let mut deps = tree.reads(p)?.deps;
             deps.extend(config.deps_of(&id).iter().cloned());
             direct.insert(id, deps);
         }
@@ -1063,6 +1117,12 @@ pub fn imports(source: &str) -> Vec<String> {
 /// A specifier without what a bundler is told after it, such as Vite's `?raw`.
 pub(crate) fn bare(specifier: &str) -> &str {
     specifier.split('?').next().unwrap_or(specifier)
+}
+
+/// The package in `name@version`, as a manifest asks for one by another name.
+fn package_version(wanted: &str) -> Option<&str> {
+    let end = wanted.get(1..)?.find('@').map_or(wanted.len(), |at| at + 1);
+    Some(&wanted[..end])
 }
 
 /// The package a bare specifier names: `@scope/name` or `name`, without any
