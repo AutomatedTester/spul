@@ -11,6 +11,7 @@ export { test } from "./test.ts";
 export type { TestBody, TestOptions } from "./test.ts";
 export { promoted, runPromoted, toolErrorOf } from "./promoted.ts";
 export type { PromotedOptions, Reporter } from "./promoted.ts";
+export { SavedFile } from "./session.ts";
 export { readAll } from "./handles.ts";
 export { closeFinding } from "./agent.ts";
 export type { Script, Closed } from "./agent.ts";

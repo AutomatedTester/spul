@@ -63,12 +63,24 @@ and where, is in [Supported frameworks](frameworks.md).
   unless it is the only one of its role.
 - **Its actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
+- **A link with a `download` attribute** asks for its file without Chrome telling
+  anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
+  the action is a tool error; a service of the slice can. A file that the page
+  makes, or that the server sends as an attachment, works in both browsers.
+- **A download from a new tab** is recorded, and no action waits for it. An
+  action that saves several files of one name at once is a tool error in Chrome,
+  which writes each over the last.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
   such as Arabic and Persian, it does not know that order, and says that it could
   not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
   whole into a page that leaves as soon as the field changes: that fails.
+- **A slider is typed as its value** too: `role("slider", "Volume").type("70")`. Spul
+  presses the slider, then the keys that take it there, and the page hears of each
+  value on the way. A value more than a thousand key presses away is a tool error, and
+  so is one that no key leads to when `step` is `any`. One that the page draws itself has no value to type: press its
+  keys.
 - **Closed shadow roots.** Spul sees into frames, those of another site too,
   and into open shadow roots, but not into a closed one.
 - **Frames that a script writes into** with `document.write`, as some older text
@@ -77,8 +89,12 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
   page of `www.shop.com`, when a transform or `zoom` changes its size or that of
   a frame around it. A tap, a hover or a scroll there is a tool error.
-- **Back and forward work, and other events around the app do not yet**, such as
-  going to the background or getting a push message.
+- **Going back and forward, and being offline, work. Other events around the app
+  do not yet**, such as going to the background or getting a push message.
+- **A service worker or shared worker may still reach the network** of an app that
+  is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
+  not at all. In Firefox, a request that another worker makes in such a test never
+  ends while the app is offline, if the app is at an `http:` address.
 
 ## Runs that repeat
 
