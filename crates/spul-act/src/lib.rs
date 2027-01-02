@@ -17,6 +17,7 @@
 //! `press` action, typing needs `type`. The root node's bounds are the
 //! viewport.
 
+mod address;
 mod app;
 mod assert;
 mod choices;
@@ -47,6 +48,7 @@ use spul_protocol::{
 use spul_semantic::{Resolution, TreeSource};
 use spul_timeline::TimelineWriter;
 
+pub use address::assert_url;
 pub use app::{App, Input};
 pub use assert::assert_history;
 pub use choices::closest;

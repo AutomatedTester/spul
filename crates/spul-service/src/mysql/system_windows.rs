@@ -8,9 +8,13 @@ use super::Flavour;
 /// processes, of which the first watches the second and is the only one that
 /// Spul can end. MySQL looks for this option before it reads any, so it does
 /// not know it with `loose-` in front, and MariaDB has none such.
+///
+/// MySQL writes past Windows' cache unless told not to, and waits for the disk
+/// each time. Through the cache, creating the data takes 5 s on one of
+/// GitHub's machines, and not 12.
 pub(super) fn options(flavour: Flavour) -> &'static [&'static str] {
     match flavour {
-        Flavour::Mysql => &["--no-monitor"],
+        Flavour::Mysql => &["--no-monitor", "--innodb-flush-method=normal"],
         Flavour::Mariadb => &[],
     }
 }

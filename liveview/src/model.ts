@@ -394,7 +394,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   else if (intent === "upload") what = `upload ${(body["files"] as { path: string }[]).map((f) => f.path).join(", ")} to ${locator}`;
   else if (intent === "drag") what = `drag ${locator} to ${describeLocator((body["to"] as { locator: LocatorLike }).locator)}`;
   else if (intent === "choose") what = `choose ${JSON.stringify(body["text"])} in ${locator}`;
-  else if (intent === "assert") what = `assert ${locator} ${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
+  else if (intent === "assert") what = `assert ${locator}${locator && " "}${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
   else what = `${intent} ${locator}`;
   const outcome = body["outcome"] === undefined ? "" : `: ${String(body["outcome"])}`;
   const detail = body["detail"] === undefined ? "" : `: ${String(body["detail"])}`;

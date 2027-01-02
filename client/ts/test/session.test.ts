@@ -185,6 +185,18 @@ test("what is checked, selected or current is asked for either way", async () =>
   );
 });
 
+test("the page is loaded again, and its address checked, without a locator", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push({ version: 3, seq: 9 }, pass, { outcome: "fail", detail: "the page is at /login" });
+  await session.reload();
+  await expect(session).toHaveURL("/cart?*");
+  await assert.rejects(expect(session).toHaveURL("/cart"), /the page is at \/login/);
+  assert.deepEqual(daemon.calls.slice(0, 2), [
+    { method: "app.lifecycle", params: { session: "s1", event: "reload" } },
+    { method: "assert.state", params: { session: "s1", expect: { url: "/cart?*" } } },
+  ]);
+});
+
 test("a failed action on a part of a name says so", async () => {
   const { daemon, session } = await started();
   daemon.answers.push({ ...actPass, outcome: "fail" });

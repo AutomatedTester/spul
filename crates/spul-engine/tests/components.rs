@@ -219,6 +219,22 @@ async fn a_component_mounts_alone_with_its_props_and_remounts_in_place() {
 }
 
 #[tokio::test]
+async fn a_component_is_mounted_afresh_after_its_page_is_loaded_again() {
+    let Some(options) = browser() else { return };
+    let dir = repo("");
+    let c = Client::new(dir.path(), options);
+    let (s, _) = c.session("@x/web::badge").await;
+    c.mount(&s, json!({"outcome": "fail"})).await.unwrap();
+    let reload = json!({"session": s, "event": "reload"});
+    c.ok(Method::AppLifecycle, reload).await;
+    assert!(!c.shows(&s, "status", "Outcome: fail").await);
+    c.mount(&s, json!({"outcome": "pass"})).await.unwrap();
+    assert!(c.shows(&s, "status", "Outcome: pass").await);
+    assert!(c.shows(&s, "text", "mount 1").await);
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+#[tokio::test]
 async fn a_rebuilt_component_is_mounted_in_a_fresh_page() {
     let Some(options) = browser() else { return };
     let dir = repo("");

@@ -236,9 +236,25 @@ export class Expectation {
   }
 }
 
-/** Assert on the element's settled state. */
-export function expect(element: Element): Expectation {
-  return new Expectation(element);
+/** Assertions on the page there is, each read once when the app is settled. */
+export class SessionExpectation {
+  readonly #session: Session;
+  constructor(session: Session) {
+    this.#session = session;
+  }
+  /** The page's address, where * matches any run of characters. One that
+   * starts with / is compared with what comes after the origin. */
+  async toHaveURL(url: string): Promise<AssertResult> {
+    const { caller, id } = this.#session;
+    return assertion(await caller.call("assert.state", { session: id, expect: { url } }));
+  }
+}
+
+/** Assert on the element's settled state, or on the session's page. */
+export function expect(element: Element): Expectation;
+export function expect(session: Session): SessionExpectation;
+export function expect(subject: Element | Session): Expectation | SessionExpectation {
+  return subject instanceof Session ? new SessionExpectation(subject) : new Expectation(subject);
 }
 
 /** An event to look for: an element means "an action on it". */
@@ -367,6 +383,12 @@ export class Session {
    * and resolves once it has settled. See spec/components.md. */
   mount(component: string, props?: Record<string, unknown>): Promise<Methods["component.mount"]["result"]> {
     return this.caller.call("component.mount", props === undefined ? { session: this.id, component } : { session: this.id, component, props });
+  }
+
+  /** Loads the page again, as the browser's own button does, and resolves
+   * once it has settled. */
+  reload(): Promise<Methods["app.lifecycle"]["result"]> {
+    return this.lifecycle({ event: "reload" });
   }
 
   /** Sends the app a lifecycle event (backgrounding, a deep link, a push,

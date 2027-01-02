@@ -236,6 +236,15 @@ pub(crate) fn check(world: Option<&World>) -> ToolResult<()> {
             )));
         }
     }
+    let overrides = world.overrides.iter().flatten();
+    let cookies = overrides.map(|o| &o.cookies).chain([&world.cookies]);
+    for (name, value) in cookies.flatten().flatten() {
+        if let Some(why) = spul_world::cookies::unfit(name, value) {
+            return Err(ToolError::Internal(format!(
+                "spul.toml: [world] cookies cannot have {name:?}: {why}"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -413,6 +422,8 @@ pub(crate) fn check_native(world: &World) -> ToolResult<()> {
         "a [world] device for a native app"
     } else if world.headers.is_some() {
         "headers on the requests of a native app"
+    } else if world.cookies.is_some() {
+        "cookies in a native app"
     } else if world.faults.iter().flatten().next().is_some() {
         "faults on the requests of a native app"
     } else if world.snapshot.is_some() {
@@ -484,6 +495,17 @@ mod tests {
         ] {
             let error = check(Some(&world(toml))).unwrap_err().to_string();
             assert!(error.contains("clock.soon_ms 1001"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_cookie_no_browser_takes_as_it_is_stops_the_engine_also_in_an_override() {
+        for toml in [
+            "[world]\ncookies = { a = \"\u{e9}\" }\n",
+            "[world]\n[[world.overrides]]\ntests = \"*\"\ncookies = { a = \"1; b=2\" }\n",
+        ] {
+            let error = check(Some(&world(toml))).unwrap_err().to_string();
+            assert!(error.contains("cookies cannot have \"a\""), "{error}");
         }
     }
 

@@ -60,6 +60,10 @@ pub fn for_test(world: &World, test: &str) -> World {
             mine.retain(|name, _| !headers.keys().any(|k| k.eq_ignore_ascii_case(name)));
             mine.extend(headers.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        if let Some(cookies) = &o.cookies {
+            let mine = out.cookies.get_or_insert_with(Default::default);
+            mine.extend(cookies.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         replace(&mut out.snapshot, &o.snapshot);
         replace(&mut out.slice, &o.slice);
         replace(&mut out.faults, &o.faults);
@@ -116,6 +120,10 @@ mod tests {
                 ("x-a".into(), "1".into()),
                 ("x-b".into(), "1".into()),
             ])),
+            cookies: Some(BTreeMap::from([
+                ("consent".into(), "none".into()),
+                ("flag".into(), "1".into()),
+            ])),
             seed: Some(1),
             overrides: Some(vec![
                 WorldOverride {
@@ -140,6 +148,7 @@ mod tests {
                         ..Default::default()
                     }),
                     headers: Some(BTreeMap::from([("X-B".into(), "2".into())])),
+                    cookies: Some(BTreeMap::from([("consent".into(), "all".into())])),
                     ..Default::default()
                 },
                 WorldOverride {
@@ -190,6 +199,14 @@ mod tests {
         assert_eq!(
             headers,
             [("X-B".into(), "2".into()), ("x-a".into(), "1".into())]
+        );
+        let cookies: Vec<_> = w.cookies.unwrap().into_iter().collect();
+        assert_eq!(
+            cookies,
+            [
+                ("consent".into(), "all".into()),
+                ("flag".into(), "1".into())
+            ]
         );
         assert_eq!(w.seed, Some(7));
         assert_eq!(w.clock.unwrap().mode, Some(ClockMode::Real));

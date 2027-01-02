@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:2ab3adea4de8754053b79579faa06194fe3654cc07953ffacac4cf641a75683b
+# spul:generated sha256:32b3cc2dde641f681bba504635765cd1bd47cb7fde4b5dab6f913d2770bb785a
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -103,7 +103,7 @@ gave a text gives the element, and one that picked by place takes a name. Leave 
 nothing but wait. Node.js runs the file as it is, without `tsconfig.json`: write fields out, not
 `constructor(private root: string)`; end imports in `.ts`; import types with `type`; make an
 `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports` in `package.json`.
-If a run says only that a file failed, it did not load: `node <file>` says why.
+A result with the name of a file is one that did not load, and says why.
 
 ## Commands
 

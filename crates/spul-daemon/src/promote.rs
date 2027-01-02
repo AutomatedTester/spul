@@ -202,6 +202,11 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             };
             vec![format!("await {el}.{call};")]
         }
+        Method::AssertState if p.get("locator").is_none() => {
+            let url = p.pointer("/expect/url").and_then(Value::as_str);
+            let url = url.unwrap_or_default();
+            vec![format!("await expect(session).toHaveURL({});", lit(url))]
+        }
         Method::AssertState => {
             let el = element(&locator(p, "locator")?)?;
             let expect = p.get("expect").cloned().unwrap_or_default();
@@ -268,6 +273,9 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             )],
             None => vec![format!("await session.mount({});", lit(text("component")))],
         },
+        Method::AppLifecycle if text("event") == "reload" => {
+            vec!["await session.reload();".to_owned()]
+        }
         Method::AppLifecycle => {
             vec![format!(
                 "await session.lifecycle({});",

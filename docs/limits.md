@@ -30,8 +30,8 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Databases.** Spul starts the Postgres (13 or later), MySQL (8.0 or later),
   MariaDB (10.11 or later) and Redis that are installed on your machine, and
   gives each test its own data. It does neither for SQLite, MongoDB or any
-  other. Queries to MySQL and MariaDB are not recorded yet, and these two keep
-  the real time.
+  other. Queries to MySQL and MariaDB are recorded, and read the session's
+  clock, from Node.js alone so far.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.
@@ -61,13 +61,12 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role.
-- **Its actions are tap, type, choose, press, upload, drag, scroll and hover.** A
-  drag goes from one element to another, never by a number of pixels, and both
-  have to fit in the window together. On a touch screen it is still the mouse that
-  drags, and not a finger. A file is uploaded through the browser's own
-  file dialog: none can be dropped on the page from outside, no folder can be
-  picked, and `showOpenFilePicker()` is not answered. The files come from inside
-  your repository.
+- **Its actions are tap, type, choose, check, uncheck, press, upload, drag,
+  scroll and hover.** There is none yet to click twice, with the right button or
+  with a key held.
+- **A drag goes from one element to another**, never by a number of pixels, and
+  both have to fit in the window together. On a touch screen it is still the
+  mouse that drags, and not a finger.
 - **In Firefox, an element with `draggable` is not dropped.** Firefox does not
   finish that kind of drag for any tool that drives it ([Mozilla's bug
   1515879](https://bugzilla.mozilla.org/show_bug.cgi?id=1515879)), so Spul says
@@ -78,6 +77,10 @@ and where, is in [Supported frameworks](frameworks.md).
   either. A drag out of an iframe works in Chrome unless it ends above or left of
   the iframe, and never in Firefox: the browsers let no tool move the mouse
   there. Spul says so in place of a result.
+- **A file is uploaded through the browser's own file dialog.** None can be
+  dropped on the page from outside, no folder can be picked, and
+  `showOpenFilePicker()` is not answered. The files come from inside your
+  repository.
 - **A link with a `download` attribute** asks for its file without Chrome telling
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page

@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:1d727f493cf9c44da8215cd5baee3a309fe9a02a8f341a9acc28c8b0afe1653e
+# spul:generated sha256:490063cffdcee064b51545ccebc1a6ebd0fb76769d0fb8f9adc79639f9fed990
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -16,11 +16,10 @@ line: read what each test is about, and write that.
 1. **Sort the specs.** Read `playwright.config.*`, then the specs, fixtures and page
    objects. Some tests stay in Playwright, as Spul has nothing for them. They need:
 
-   - WebKit, a phone's touch or user agent, or a site the project does not build;
-   - a download, a double or right click, a drag by pixels, or a file dropped from outside;
-   - a colour field, or a slider that the page draws: `type` does not set these;
-   - a location, a permission, dark mode, cookies, headers or being offline;
-   - an iframe, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
+   - WebKit, touch or reduced motion in Firefox, or a site the project does not build;
+   - a drag by pixels, a double or right click, a click with a key held, or a file dropped from outside;
+   - a colour field, a slider that the page draws, or a checkbox hidden with `display: none`;
+   - cookies from the start, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
      screenshots, or Python, Java or C#: Spul's client is in TypeScript.
 
    Tell the person which these are, with the reason. Of the rest, start with the
@@ -104,42 +103,42 @@ and a locator becomes an element, which looks for nothing until it is used:
 looks inside it. A fixture that made one, with `test.extend`, becomes a function that calls
 `test` and hands it over. A base class moves too; its `open(path)` needs the whole
 address: ``session.open(`http://<name>${path}`)``. A method that checks something keeps its check,
-one that gave a text gives the element, and one that picked by place takes a name. Leave out only
-what did nothing but wait. Node.js runs the file as it is, without `tsconfig.json`: write fields
-out, not `constructor(private page: Page)`; end imports in `.ts`; import types with `type`; make
-an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports` in
-`package.json`. If a run says only that a file failed, it did not load: `node <file>` says why.
+one that gave a text gives the element, and one that picked by place takes a name or a part of
+one. Leave out only what did nothing but wait. Node.js runs the file as it is, without
+`tsconfig.json`: write fields out, not `constructor(private page: Page)`; end imports in `.ts`;
+import types with `type`; make an `enum` an object `as const`, and a path alias an entry
+`#pages/*` of `imports` in `package.json`. A result with the name of a file is one that did not
+load, and says why.
 
 ## Commands
 
 | Playwright | Spul |
 | --- | --- |
 | `page.goto("/a")` | `session.open("http://<name>/a")` |
-| `getByRole(role, { name })`, `getByLabel`, `getByPlaceholder`, `getByAltText`, `getByTitle`, `getByTestId`, `locator` | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name in its own case, not a part |
+| `getByRole(role, { name })`, `getByLabel`, `getByPlaceholder`, `getByAltText`, `getByTitle`, `getByTestId`, `locator` | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name in its own case, or `{ contains: "a part" }` |
 | `getByText(t)` | `session.app.role("text", t)`, or the heading, button, link or cell whose name it is |
-| `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
-| `click`, `check`, `uncheck`, `hover`, `scrollIntoViewIfNeeded`, `dragTo(b)` | `tap()`, which turns a checkbox to the other; `hover()`, `scroll()`, `dragTo(b)`. Firefox does not drop what has `draggable`: run that test in Chrome |
+| `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")`. A table row has its text for a name: `session.app.row({ contains: "ada@example.com" })`. A list item needs an `aria-label` |
+| `frameLocator` | Nothing: what is in an iframe is found like the rest of the page |
+| `click`, `check`, `uncheck`, `hover`, `scrollIntoViewIfNeeded`, `dragTo(b)` | `tap()`, `check()`, `uncheck()`, `hover()`, `scroll()`, `dragTo(b)`. Firefox does not drop what has `draggable`: run that test in Chrome. Text and fields cannot be tapped: give text that can be clicked a role and a name, and `type` into a field. To a checkbox that the page hides and draws itself, go with `session.press("Tab")`, then `session.press("Space")` |
 | `fill(v)`, `clear()`, `press(key)` | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` for Enter after typing. A date is `type("2026-12-31")`, a slider `type("70")`. `press(key)` on a field or what has the focus, `session.press(key)` wherever that is |
 | `setInputFiles(path)` | `upload("path/in/the/repository.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", t)` of its label |
+| `waitForEvent("download")` | `const { downloads } = await link.tap()`. Each has a `name`, `bytes`, `text()` and `content()` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |
 | `waitForRequest` as a check | `session.history.once({ stream: "network", method: "GET", url })`. Sent once in the whole test; `url` is all of the address, no patterns |
-| `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })` |
+| `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })`. The clock starts on 1 January 2000: for a test that needs today's date, set `clock.start` in `[world]` |
 | `toBeVisible`, `toBeHidden`, `toBeEnabled`, `toBeDisabled`, `toHaveValue` | The same. For a `<select>`, `toHaveValue` takes what the option says, not its `value` |
 | `textContent`, `isVisible`, `count`, and an `expect` of what they gave | The check itself, such as `toBeVisible()` |
-| `not.toBeVisible`, `toHaveCount` | `toBeHidden()`. For a count, what must be there and what must not, by name |
-| `toHaveText(t)`, `toContainText(t)` | `toBeVisible()` on the element with the whole text, one for each part if there is markup inside |
-| `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
-| `toBeChecked` | No assertion yet. `session.tree()` has `checked` in the `states` of a node |
-| `toHaveURL`, `toHaveAttribute`, `toHaveClass`, `toHaveCSS`, `evaluate` | Nothing. Check what the page shows for it. If there is nothing, say so |
+| `not.toBeVisible`, `toHaveCount` | `toBeHidden()`; `toHaveCount(n)`, of what a person can see: what is transparent or scrolled out of a carousel does not count |
+| `toHaveText(t)`, `toContainText(t)`, `toHaveTitle(t)` | `toBeVisible()` on the element with the whole text, or on `role("text", { contains: t })` inside what the old test looked at; one for each part if there is markup inside. A title is `role("document", t)` |
+| `toBeChecked`, `toHaveAttribute` of `aria-selected` or `aria-current` | `toBeChecked()`, `toBeSelected()`, `toBeCurrent()`, each with `(false)` for not |
+| `toHaveURL`, any other `toHaveAttribute`, `toHaveClass`, `toHaveCSS`, `evaluate` | Nothing. Check what the page shows for it. If there is nothing, say so |
 | `page.route` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `page.route` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>`. For `route.abort`, the kind `drop` |
 | `request.get(path)` | `session.send("<service>", { method: "GET", path })` |
-| `viewport`, `locale`, `timezoneId` | `device` in `[world]`, or in an override |
-
-The clock starts on 1 January 2000. A test that compares with today's date needs
-`clock.start` in `[world]`, or its own dates.
+| `viewport`, `locale`, `timezoneId`, `colorScheme`, `geolocation`, `permissions`, `userAgent`, `hasTouch`, `reducedMotion` | `device` in `[world]`, or in an override: `viewport`, `locale`, `timezone`, `color_scheme`, `location`, `permissions`, `user_agent`, `touch`, `reduced_motion` |
+| `extraHTTPHeaders`, `setOffline(true)` | `headers` in `[world]`, which only the project's own services get; `session.lifecycle({ event: "offline" })`, then `"online"` |
 
 ## Never
 
