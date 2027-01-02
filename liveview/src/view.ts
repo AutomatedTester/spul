@@ -53,6 +53,12 @@ export function loaded(state: State, run: Run, events: TimelineEvent[], divergen
   return next;
 }
 
+/** What `run` was compared with has arrived, which can take longer than the
+ * run itself: show it, unless another run is open by now. */
+export function compared(state: State, run: string, divergence: Divergence): State {
+  return state.current?.run.id === run ? { ...state, current: { ...state.current, divergence } } : state;
+}
+
 export function update(state: State, msg: Msg): State {
   switch (msg.type) {
     case "event":

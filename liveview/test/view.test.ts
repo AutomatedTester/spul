@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { find, outline, type AxNode } from "../src/outline.ts";
 import type { Locator } from "../src/outline.ts";
-import { REMEMBERED_RUN, formatHash, initial, loaded, parseHash, render, startingRun, update, type State } from "../src/view.ts";
+import { REMEMBERED_RUN, compared, formatHash, initial, loaded, parseHash, render, startingRun, update, type State } from "../src/view.ts";
 import type { DivergeResult, Run } from "../src/model.ts";
 import { fixture, fixtureIds } from "./helpers.ts";
 
@@ -358,6 +358,15 @@ test("the divergence's button selects the differing event", () => {
   const msg = button.el!.onClick!;
   assert.deepEqual(msg, { type: "event", seq: 12 });
   one(view(update(state, msg)), { role: "region", name: "Event 12" });
+});
+
+test("a divergence that arrives after its run joins it, and no other run", () => {
+  const { run, events, divergence } = fixture("checkout-fail");
+  const chosen = update(loaded(withRuns(), run, events), { type: "event", seq: 3 });
+  const joined = compared(chosen, run.id, divergence!);
+  one(view(joined), { role: "region", name: "First divergence from checkout-pass" });
+  assert.equal(joined.seq, 3);
+  assert.equal(compared(chosen, "checkout-pass", divergence!), chosen);
 });
 
 test("a run with no recorded divergence shows none", () => {

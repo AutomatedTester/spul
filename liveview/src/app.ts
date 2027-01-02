@@ -2,7 +2,7 @@
 // the page and keeps the view, the state and the location hash in step.
 import { mount } from "./dom.ts";
 import { HttpSource } from "./source.ts";
-import { REMEMBERED_RUN, formatHash, initial, loaded, parseHash, render, startingRun, update, type State } from "./view.ts";
+import { REMEMBERED_RUN, compared, formatHash, initial, loaded, parseHash, render, startingRun, update, type State } from "./view.ts";
 import type { Msg } from "./vnode.ts";
 
 const root = document.getElementById("app")!;
@@ -37,20 +37,21 @@ async function openRun(id: string, seq?: number): Promise<void> {
   }
   if (!run) return show({ ...state, error: `No run named ${id}` });
   try {
-    // A divergence that cannot be read must not hide the run itself.
-    const [events, divergence] = await Promise.all([
-      source.events(id),
-      source.divergence(id).catch((e: unknown) => ({ error: (e as Error).message })),
-    ]);
+    // A divergence that cannot be read, or takes long to work out, must not
+    // hide the run itself.
+    const divergence = source.divergence(id).catch((e: unknown) => ({ error: (e as Error).message }));
+    const events = await source.events(id);
     if (load !== loads) return; // a later choice has superseded this one
     // Read state after the await, so changes made while loading are kept.
     // loaded() starts a fresh state for the run, clearing any earlier error.
-    let next = loaded(state, run, events, divergence);
+    let next = loaded(state, run, events);
     if (seq !== undefined) next = update(next, { type: "event", seq });
     show(next);
     // Only a run the view could show is worth reopening.
     if (state.current?.run.id === id) remember(id);
     else forget(id);
+    const found = await divergence;
+    if (found && load === loads) show(compared(state, id, found));
   } catch (e) {
     if (load !== loads) return;
     forget(id);
