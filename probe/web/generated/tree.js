@@ -1860,7 +1860,9 @@ var __spulTree = (() => {
     "focusable",
     "focused",
     "checked",
+    "mixed",
     "selected",
+    "current",
     "expanded",
     "modal",
     "readonly",
@@ -1967,9 +1969,12 @@ var __spulTree = (() => {
     const h = el;
     if (!disabled2 && (h.tabIndex >= 0 || el.hasAttribute("tabindex") || isEditableRoot(el))) s.add("focusable");
     if (el === focused2 || aria["focused"] === true) s.add("focused");
-    if (aria["checked"] === true) s.add("checked");
+    const checked2 = role === "option" || role === "treeitem" ? el.getAttribute("aria-checked") : String(aria["checked"]);
+    if (checked2 === "true") s.add("checked");
+    if (checked2 === "mixed") s.add("mixed");
     if (aria["selected"] === true) s.add("selected");
     if (aria["expanded"] === true) s.add("expanded");
+    if (!["", "false"].includes(el.getAttribute("aria-current") ?? "")) s.add("current");
     const ariaTrue = (attr) => el.getAttribute(attr) === "true";
     if ((role === "dialog" || role === "alertdialog") && (el.matches(":modal") || ariaTrue("aria-modal"))) {
       s.add("modal");

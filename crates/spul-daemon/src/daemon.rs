@@ -842,6 +842,39 @@ impl Daemon {
         Ok(reply)
     }
 
+    /// The body of a run's event, and the bytes of the blob that `field` of it
+    /// names. `None` if there is no such thing.
+    async fn stored(
+        &self,
+        run: String,
+        seq: u64,
+        stream: Stream,
+        field: &str,
+    ) -> EngineResult<Option<(Value, Vec<u8>)>> {
+        let query = TimelineQueryParams {
+            run,
+            streams: Some(vec![stream]),
+            from_seq: Some(seq),
+            to_seq: Some(seq),
+            max_bytes: None,
+        };
+        let read = async {
+            let events = self.engine.events(&query).await?;
+            let Some(event) = events.into_iter().find(|e| e.seq == seq) else {
+                return Ok(None);
+            };
+            let Some(blob) = event.body[field].as_str() else {
+                return Ok(None);
+            };
+            let bytes = self.engine.blob(blob).await?;
+            Ok(Some((event.body, bytes)))
+        };
+        match read.await {
+            Err(Error { data, .. }) if data.kind == ErrorKind::NotFound => Ok(None),
+            read => read,
+        }
+    }
+
     /// `request.list`: the requests of a run, as many as fit. A body goes
     /// behind a handle when it is not text or would take more than half of
     /// the reply, so that one upload does not push out all the rest.
@@ -930,29 +963,16 @@ impl Daemon {
                 Ok(events_reply(all, &query, budget, true))
             }
             Handle::Frame { run, seq } => {
-                let query = TimelineQueryParams {
-                    run,
-                    streams: Some(vec![Stream::Frame]),
-                    from_seq: Some(seq),
-                    to_seq: Some(seq),
-                    max_bytes: None,
-                };
-                let found = |e: Error| {
-                    if e.data.kind == ErrorKind::NotFound {
-                        gone()
-                    } else {
-                        e
-                    }
-                };
-                let events = self.engine.events(&query).await.map_err(found)?;
-                let frame = events.iter().find(|e| e.seq == seq).ok_or_else(gone)?;
-                let blob = frame.body["blob"].as_str().ok_or_else(gone)?;
-                let media_type = frame.body["media_type"]
-                    .as_str()
-                    // Every frame recorder writes PNG.
-                    .unwrap_or("image/png")
-                    .to_string();
-                let bytes = self.engine.blob(blob).await.map_err(found)?;
+                let frame = self.stored(run, seq, Stream::Frame, "blob").await;
+                let (body, bytes) = frame?.ok_or_else(gone)?;
+                // Every frame recorder writes PNG.
+                let media_type = body["media_type"].as_str().unwrap_or("image/png");
+                stored_bytes(&params.handle, &bytes, media_type.into(), budget)
+            }
+            Handle::Download { run, seq } => {
+                let file = self.stored(run, seq, Stream::Log, "file").await;
+                let (_, bytes) = file?.ok_or_else(gone)?;
+                let media_type = "application/octet-stream".into();
                 stored_bytes(&params.handle, &bytes, media_type, budget)
             }
             Handle::Body { run, seq } => {
@@ -1128,10 +1148,13 @@ impl Daemon {
             Ok(result) => result,
             // The harness page opened before the component's mount threw:
             // what the session does next acts on that page. A step back that
-            // was not there may be there in the code as it is now.
+            // was not there may be there in the code as it is now. An action
+            // that failed after its press has changed the page.
             Err(e)
-                if matches!(method, Method::ComponentMount | Method::AppLifecycle)
-                    && e.data.kind == ErrorKind::NotActionable =>
+                if e.data.kind == ErrorKind::NotActionable
+                    && (matches!(method, Method::ComponentMount | Method::AppLifecycle)
+                        || method == Method::ActPerform
+                            && acted(&*self.engine, &entry, &step.params).await) =>
             {
                 step.end = last_seq(&*self.engine, &entry, method).await;
                 step.failed = true;
@@ -1242,15 +1265,17 @@ impl Daemon {
                 if let Some(step) = steps.iter().find(|s| s.failed) {
                     // Written, the call would fail the test; left out, what
                     // came after it would act on a page the test never had.
-                    let what = step
-                        .params
-                        .get("component")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let of = |key: &str| step.params.get(key).cloned().unwrap_or_default();
+                    let what = match step.method {
+                        Method::ActPerform => {
+                            format!("{} on {}", of("intent"), of("locator"))
+                        }
+                        _ => of("component").to_string(),
+                    };
                     return Err(Error::new(
                         ErrorKind::InvalidParams,
                         format!(
-                            "session {} cannot be promoted: its {} of {what:?} failed, and a test cannot repeat a call that failed; fix it, fork the run and promote the fork",
+                            "session {} cannot be promoted: its {} of {what} failed, and a test cannot repeat a call that failed; fix it, fork the run and promote the fork",
                             session.id,
                             step.method.as_str()
                         ),
@@ -1697,6 +1722,22 @@ async fn last_seq(engine: &dyn Engine, entry: &Entry, method: Method) -> Option<
         // the first, before any event.
         None => Some(from.saturating_sub(1)),
     }
+}
+
+/// Whether the action `params` asks for was begun, of those since the last
+/// step: its record comes right before its input.
+async fn acted(engine: &dyn Engine, entry: &Entry, params: &Value) -> bool {
+    let query = TimelineQueryParams {
+        run: entry.session.run.clone(),
+        streams: Some(vec![Stream::Action]),
+        from_seq: Some(*entry.next_seq.lock().expect("seq lock")),
+        to_seq: None,
+        max_bytes: None,
+    };
+    let intent = params.get("intent");
+    let events = engine.events(&query).await.unwrap_or_default();
+    let mut begun = events.iter().map(|e| e.body.get("intent"));
+    begun.any(|begun| begun.is_some() && begun == intent)
 }
 
 /// The seq of the event a call of `method` ended on, of those recorded since

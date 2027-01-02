@@ -90,17 +90,19 @@ test("nesting a locator inside another sends a within chain", async () => {
 test("every intent maps to act.perform, with text where it takes one", async () => {
   const { daemon, session } = await started();
   const box = session.app.textbox("Card number");
-  daemon.answers.push(actPass, actPass, actPass, actPass);
+  daemon.answers.push(actPass, actPass, actPass, actPass, actPass, actPass);
   await box.type("4242");
   await session.app.role("combobox", "Country").choose("Wales");
   await box.scroll();
   await box.hover();
+  await session.app.checkbox("Gift wrap").check();
+  await session.app.checkbox("Gift wrap").uncheck();
   assert.deepEqual(
     daemon.calls.map((c) => {
       const p = c.params as { intent: string; text?: string };
       return [p.intent, p.text];
     }),
-    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined]],
+    [["type", "4242"], ["choose", "Wales"], ["scroll", undefined], ["hover", undefined], ["check", undefined], ["uncheck", undefined]],
   );
 });
 
@@ -153,6 +155,22 @@ test("a locator can name a part of a name", async () => {
     ],
   );
   assert.deepEqual((daemon.calls[2]!.params as { expect: unknown }).expect, { count: 3 });
+});
+
+test("what is checked, selected or current is asked for either way", async () => {
+  const { daemon, session } = await started();
+  const it = expect(session.app.role("switch", "Dark"));
+  daemon.answers.push(pass, pass, pass, pass, pass, pass);
+  await it.toBeChecked();
+  await it.toBeChecked(false);
+  await it.toBeSelected();
+  await it.toBeSelected(false);
+  await it.toBeCurrent();
+  await it.toBeCurrent(false);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ checked: true }, { checked: false }, { selected: true }, { selected: false }, { current: true }, { current: false }],
+  );
 });
 
 test("a failed action on a part of a name says so", async () => {
@@ -362,4 +380,18 @@ test("send throws when the service refused or reset the connection", async () =>
     assert.match(error.message, /GET \/ to cart: refused/);
     return true;
   });
+});
+
+test("an action gives the files it saved, and reads them from the run", async () => {
+  const { daemon, session } = await started();
+  const text = "böard,3\n";
+  const value = Buffer.from(text).toString("base64");
+  const file = { name: "stock.csv", bytes: 9, handle: "h:d.7231.12" };
+  daemon.answers.push({ ...actPass, downloads: [file] }, { value, bytes: 80, handles: [] }, actPass);
+  const { downloads } = await session.app.link("Export").tap();
+  assert.deepEqual(downloads.map((d) => [d.name, d.bytes]), [["stock.csv", 9]]);
+  assert.equal(await downloads[0]?.text(), text);
+  const { method, params } = daemon.calls.at(-1)!;
+  assert.deepEqual([method, params], ["handle.read", { handle: "h:d.7231.12", max_bytes: 1036 }]);
+  assert.deepEqual((await session.app.link("Export").tap()).downloads, []);
 });

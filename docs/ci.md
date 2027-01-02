@@ -119,10 +119,11 @@ can read a repository on GitHub can download it. So test with made-up data and
 accounts, and leave out what must not be kept with
 [`redact`](../spec/world.md) in `spul.toml`.
 
-`redact` takes out headers, query parameters and the fields of what is sent
-and answered. It does not take out what a page shows, or what a test types,
-which a recording keeps so that the run can be forked. A fork and a
-promoted test send `spul:redacted` in place of what was taken out.
+`redact` takes out headers, query parameters and the fields of what is sent and
+answered. It does not take out what a page shows, what is in a file that the
+page downloads, or what a test types, which a recording keeps so that the run
+can be forked. A fork and a promoted test send `spul:redacted` in place of what
+was taken out.
 
 Passwords that are sent, as JSON or in a form, are taken out without any
 setting: each field with a name such as `password`, `newPassword` or

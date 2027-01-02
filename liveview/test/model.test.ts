@@ -316,4 +316,5 @@ test("a step on a part of a name, and a count, read as they were asked", () => {
   const row = { role: "row", contains: "ada@example.com" };
   assert.equal(step({ intent: "tap", locator: { role: "button", name: "Delete", within: row } }), 'tap button "Delete" in row containing "ada@example.com"');
   assert.equal(step({ intent: "assert", locator: row, expect: { count: 3 } }), 'assert row containing "ada@example.com" count 3');
+  assert.equal(step({ intent: "assert", locator: row, expect: { selected: true, current: false } }), 'assert row containing "ada@example.com" selected, not current');
 });
