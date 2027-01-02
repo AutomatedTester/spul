@@ -2310,6 +2310,7 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
     let opened = live.opened.load(Ordering::SeqCst);
     let mut before_the_app = None;
     let mut from = SettleFrom::Lifecycle;
+    let mut reloaded = None;
     match sent {
         Sent::Step(_, name) if !opened => return Err(nowhere(name)),
         Sent::Reload if !opened => {
@@ -2325,10 +2326,15 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
             _ => {}
         },
         Sent::Reload => {
+            if live.offline.load(Ordering::SeqCst) && tab.reload_passes_a_worker().await? {
+                let what = "loading an offline app with a service worker again, in Firefox,";
+                return Err(ToolError::NotImplemented(what).into());
+            }
             // For what to say if it does not come.
             let url = tab.address().await?;
             let again = tab.reload().await;
             again.map_err(|e| live.did_not_load(&url, e))?;
+            reloaded = Some(url);
             from = SettleFrom::Load;
         }
         Sent::Offline(offline) => {
@@ -2361,6 +2367,10 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
     )?;
     if let Some(name) = before_the_app {
         return Err(nowhere(name));
+    }
+    if let Some(url) = reloaded {
+        let came = tab.loaded().await;
+        came.map_err(|e| live.did_not_load(&url, e))?;
     }
     Ok(AppLifecycleResult { version, seq })
 }

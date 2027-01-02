@@ -1263,6 +1263,19 @@ impl Tab {
         self.driving().reload().await
     }
 
+    /// Fails if what the last load brought is the browser's own page that says
+    /// why none came. Ask once it settled: of a [`reload`](Self::reload),
+    /// Firefox says it in no other way.
+    pub async fn loaded(&self) -> ToolResult<()> {
+        self.driving().loaded().await
+    }
+
+    /// Whether a [`reload`](Self::reload) goes past a service worker that
+    /// answers for the page, which could show it without a network.
+    pub async fn reload_passes_a_worker(&self) -> ToolResult<bool> {
+        self.driving().reload_passes_a_worker().await
+    }
+
     /// The page's address now, with its query and fragment.
     pub async fn address(&self) -> ToolResult<String> {
         self.driving().address().await
@@ -2140,6 +2153,41 @@ impl Driving<'_> {
             )
             .await?;
         Ok(())
+    }
+
+    /// See [`Tab::reload_passes_a_worker`].
+    async fn reload_passes_a_worker(&self) -> ToolResult<bool> {
+        if self.kind != BrowserKind::Firefox {
+            return Ok(false);
+        }
+        let worker = json!({
+            "expression": "!!navigator.serviceWorker?.controller",
+            "target": {"context": self.context, "sandbox": "spul-reload"},
+            "awaitPromise": false,
+        });
+        let answer = self.bidi.command("script.evaluate", worker).await?;
+        Ok(answer["result"]["value"] == true)
+    }
+
+    /// See [`Tab::loaded`].
+    async fn loaded(&self) -> ToolResult<()> {
+        if self.kind != BrowserKind::Firefox {
+            return Ok(());
+        }
+        // Its address is still that of the page that did not come.
+        let from = json!({
+            "expression": "document.documentURI",
+            "target": {"context": self.context, "sandbox": "spul-reload"},
+            "awaitPromise": false,
+        });
+        let answer = self.bidi.command("script.evaluate", from).await?;
+        let from = answer["result"]["value"].as_str().unwrap_or_default();
+        let why = ["about:neterror?e=", "about:certerror?e="];
+        let Some(why) = why.iter().find_map(|page| from.strip_prefix(page)) else {
+            return Ok(());
+        };
+        let why = why.split('&').next().unwrap_or_default();
+        Err(internal(format!("the page did not load: NS_ERROR_ {why}")))
     }
 
     /// See [`Tab::address`].
