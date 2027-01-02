@@ -57,9 +57,17 @@ impl<'a> WrongPort<'a> {
 
     /// The ports that `output` names and that could be the service's.
     fn named(&self, output: &[String]) -> Vec<u16> {
+        self.named_in(output, |_| true)
+    }
+
+    /// The same, of the lines that `serves` is for.
+    fn named_in(&self, output: &[String], serves: impl Fn(&str) -> bool) -> Vec<u16> {
         let mut named = Vec::new();
         for line in output {
             let line = plain(line).to_lowercase();
+            if !serves(&line) {
+                continue;
+            }
             for before in BEFORE {
                 for (at, _) in line.match_indices(before) {
                     let rest = &line[at + before.len()..];
@@ -80,16 +88,37 @@ impl<'a> WrongPort<'a> {
         named
     }
 
-    /// That it is on another port, once it has been for a while.
+    /// That it is on another port, once it has been for a while. Not while
+    /// something answers where it was told to: that is the app, still getting
+    /// ready, and the other is a second server of its.
     pub(crate) async fn look(&mut self, output: &[String]) -> Option<String> {
+        if accepts(self.told).await.is_some() {
+            self.found = None;
+            return None;
+        }
         if let Some((port, since)) = self.found {
             let long = since.elapsed() >= self.patience;
             return long.then(|| self.says(&format!("listens on port {port}"), port));
         }
-        for port in self.named(output) {
+        // A database that it says it uses is not where it serves.
+        let serves = |line: &str| line.contains("http") || line.contains("listen");
+        for port in self.named_in(output, serves) {
             if accepts(port).await.is_some() {
                 self.found = Some((port, Instant::now()));
                 break;
+            }
+        }
+        None
+    }
+
+    /// The same once there is no more time, of any port that it names.
+    pub(crate) async fn at_last(&self, output: &[String]) -> Option<String> {
+        if accepts(self.told).await.is_some() {
+            return None;
+        }
+        for port in self.named(output) {
+            if accepts(port).await.is_some() {
+                return Some(self.says(&format!("names port {port}, which is open"), port));
             }
         }
         None
@@ -107,6 +136,17 @@ impl<'a> WrongPort<'a> {
         let named = self.named(output);
         let in_error = |line: &&String| says(line);
         let lines: Vec<String> = output.iter().filter(in_error).cloned().collect();
+        // The one it was told: another process took it in between.
+        let told = format!(":{}", self.told);
+        let is_told = |line: &String| {
+            line.match_indices(&told).any(|(at, _)| {
+                let after = line[at + told.len()..].chars().next();
+                !after.is_some_and(|c| c.is_ascii_digit())
+            })
+        };
+        if lines.iter().any(is_told) {
+            return None;
+        }
         let mut port = self.named(&lines).first().or(named.first()).copied();
         if port.is_none() {
             // As Node.js writes it: `address already in use :::3000`.
