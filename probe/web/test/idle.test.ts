@@ -895,7 +895,11 @@ test("a scroll under what the browser drags is no work until the release", async
 test("a drag that went on to another frame leaves the page's scrolls as work", async () => {
   const p = installed();
   p.fire("dragover", { isTrusted: true });
-  p.fire("dragleave");
+  p.fire("dragleave", { relatedTarget: { nodeName: "LI" } });
+  p.fire("scroll");
+  await tick();
+  assert.ok(!p.sent.some((m) => m.type === "busy" && m.reasons.includes("scroll")), "still in the page");
+  p.fire("dragleave", { relatedTarget: { nodeName: "IFRAME" } });
   p.fire("scroll");
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });

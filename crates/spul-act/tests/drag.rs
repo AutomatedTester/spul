@@ -333,7 +333,7 @@ async fn a_drag_starts_where_it_is_aimed_on_a_touch_screen() {
 /// It works for as long as a slow machine would once the drag is there.
 fn edge(place: &str) -> String {
     format!(
-        "<!doctype html><title>Edge</title><style>body {{ margin: 0; height: 3000px }}
+        "<!doctype html><title>Edge</title><style>body {{ margin: 0; height: 200000px }}
            [role=button] {{ height: 30px; width: 200px }}
            #bin {{ {place}; bottom: 0; left: 0 }} #root {{ position: relative; height: 100vh }}</style>
          <p role=log id=log></p>
@@ -342,7 +342,8 @@ fn edge(place: &str) -> String {
          <script>
            item.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');
            let busy;
-           bin.ondragover = (e) => {{ e.preventDefault(); busy ??= setTimeout(() => {{}}, 700); }};
+           bin.ondragenter = () => {{ busy ??= setTimeout(() => {{}}, 700); }};
+           bin.ondragover = (e) => e.preventDefault();
            bin.ondrop = (e) => {{ e.preventDefault(); log.textContent += `dropped, `; }};
          </script>"
     )
@@ -360,7 +361,7 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
     let inside = edge("position: absolute")
         .replace("<p role=log id=log></p>", "")
         .replace("log.text", "parent.log.text")
-        .replace("3000px", "1500px")
+        .replace("200000px", "1500px")
         .replace(
             "<script>",
             "<script>root.style.height = `${parent.innerHeight}px`;",
@@ -378,15 +379,29 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
         let Some(page) = Page::open(&html).await else {
             return;
         };
-        page.act(drag(by("button", "Item"), by("button", "Bin")))
-            .await
-            .unwrap();
-        assert_eq!(page.log().await, ["dropped"], "{place}");
+        let first = page
+            .act(drag(by("button", "Item"), by("button", "Bin")))
+            .await;
+        // The page around the frame is at its end by then, and the bin is gone.
+        let dropped = match place {
+            "in a frame" => {
+                let error = first.unwrap_err();
+                assert_eq!(error.data.kind, ErrorKind::ToolError);
+                assert!(error.message.contains("scrolled the page"), "{error:?}");
+                vec![]
+            }
+            _ => vec!["dropped"],
+        };
+        assert_eq!(page.log().await, dropped, "{place}");
         // It is at rest again, and hears what comes next.
         page.act(drag(by("button", "Item"), by("button", "Bin")))
             .await
             .unwrap();
-        assert_eq!(page.log().await, ["dropped", "dropped"], "{place}");
+        assert_eq!(
+            page.log().await,
+            [dropped, vec!["dropped"]].concat(),
+            "{place}"
+        );
         page.close().await;
     }
 }
