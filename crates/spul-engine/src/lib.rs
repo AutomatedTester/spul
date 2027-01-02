@@ -33,6 +33,7 @@ mod quiet;
 pub mod record;
 mod redact;
 mod requests;
+mod seats;
 mod shared;
 mod slice;
 mod snapshots;

@@ -1,8 +1,8 @@
-//! Browser sessions: one browser per running session, kept warm for the
-//! next session once it ends, driven over WebDriver BiDi by
-//! `spul-browser` in a tab of its own user context, on the device the
-//! session's test's world declares, with the tree probe and the idle probe
-//! in every page, actions through `spul-act`, and everything recorded in the
+//! Browser sessions: each in a tab of its own user context, in a browser that
+//! others can share while they run and that is kept warm for the next ones,
+//! driven over WebDriver BiDi by `spul-browser`. A session's tab is on the
+//! device its test's world declares, with the tree probe and the idle probe in
+//! every page, actions through `spul-act`, and everything recorded in the
 //! session's run. Under a virtual clock (`[world]` in `spul.toml`) the
 //! clock probe is in every page too, and time there moves only on
 //! `clock.advance`.
@@ -67,6 +67,7 @@ use crate::{
     gate::{self, SessionGate},
     native::{NativeApp, NativeApps},
     redact::Redacted,
+    seats::{Company, Left, Seat, Seats},
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -313,8 +314,8 @@ struct Page {
     _catcher: Option<Catcher>,
     /// Whether a gate answers its requests.
     gated: bool,
-    /// How many sessions the tab's browser has served, this one included.
-    served: usize,
+    /// Its place in the tab's browser.
+    seat: Seat,
     /// What its world says of the device.
     device: Option<Device>,
     /// The cookies its world gives, until its first page opens.
@@ -764,10 +765,13 @@ pub(crate) struct Browsers {
     tapes: spul_world::gate::Mode,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Browsers kept warm for the next session: each runs no session now,
-    /// and its last session's user context is gone. A session never shares
-    /// a browser with another one still running, so everything a browser
-    /// does is its one session's, popups and workers included.
+    /// and its last session's user context is gone.
     idle: Mutex<Vec<Warm>>,
+    /// The browsers that run sessions, and who can join them.
+    seats: Seats,
+    /// Held while a browser that others can join is got, so that sessions
+    /// that start together get one.
+    getting: tokio::sync::Mutex<()>,
     /// Whether an ended session's browser is kept warm at all: only for an
     /// owner that shuts the engine down (see [`Browsers::shutdown`]), since
     /// a browser still running when its process exits leaves its profile
@@ -903,6 +907,24 @@ impl Spare {
     }
 }
 
+/// `blank`, or a tab opened now in the browser of `seat`.
+async fn blank_in(seat: &Seat, blank: Option<Blank>, gated: bool) -> ToolResult<Blank> {
+    match blank {
+        Some(blank) => Ok(blank),
+        None => Blank::open(seat.browser(), gated).await,
+    }
+}
+
+/// Closes the browser of a session that did not start, once it is the last
+/// there. It is not kept warm: it may hold what the start left half done.
+async fn give_up(seat: Seat, tab: Arc<Tab>, tree: WebTree) {
+    let browser = seat.browser().clone();
+    drop((tab, tree));
+    if seat.leave(false) != Left::Others {
+        close(browser).await;
+    }
+}
+
 impl Warm {
     async fn close(mut self) {
         // First, as the tab holds the browser too.
@@ -978,6 +1000,8 @@ impl Browsers {
             tapes: spul_world::gate::Mode::Replay,
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
+            seats: Seats::default(),
+            getting: tokio::sync::Mutex::new(()),
             keep_warm: false,
             stopping: tokio::sync::watch::Sender::new(false),
             underway: tokio::sync::RwLock::new(()),
@@ -985,11 +1009,55 @@ impl Browsers {
         }
     }
 
-    /// A tab in a user context of its own, in a warm browser when one is
-    /// idle and still answers, or else in a browser launched for it. Gives
-    /// the tab and how many sessions its browser has served, its own
-    /// included.
-    async fn tab(&self, options: &LaunchOptions, gated: bool) -> ToolResult<(Blank, usize)> {
+    /// A tab in a user context of its own, and its seat in a browser: one
+    /// that runs other sessions, if these can share one (see
+    /// [`gate::shares`]), or else one that is idle, or one launched for it.
+    async fn tab(
+        &self,
+        options: &LaunchOptions,
+        gated: bool,
+        shares: bool,
+    ) -> ToolResult<(Blank, Seat)> {
+        let company = shares.then(|| Company {
+            trusted: options.trusted.clone(),
+            gated,
+        });
+        let Some(company) = company else {
+            let (browser, before, blank) = self.untaken(options, gated).await?;
+            let seat = self.seats.first(browser, None, before);
+            return Ok((blank_in(&seat, blank, gated).await?, seat));
+        };
+        loop {
+            let getting = self.getting.lock().await;
+            let most = retire_after(options.browser);
+            let Some(seat) = self.seats.join(&company, most) else {
+                let (browser, before, blank) = self.untaken(options, gated).await?;
+                let seat = self.seats.first(browser, Some(company), before);
+                // The others can open their tabs beside this one's.
+                drop(getting);
+                return Ok((blank_in(&seat, blank, gated).await?, seat));
+            };
+            drop(getting);
+            if gone(seat.browser()).await {
+                continue;
+            }
+            // One that cannot open a tab takes no more sessions: its seat is
+            // dropped.
+            let opening = Blank::open(seat.browser(), gated);
+            if let Ok(Ok(blank)) = tokio::time::timeout(REUSE_CEILING, opening).await {
+                return Ok((blank, seat));
+            }
+        }
+    }
+
+    /// A browser that runs no session, and how many it has served: an idle
+    /// one that still answers, with the tab it opened ahead, or else a new
+    /// one.
+    async fn untaken(
+        &self,
+        options: &LaunchOptions,
+        gated: bool,
+    ) -> ToolResult<(Arc<Browser>, usize, Option<Blank>)> {
         loop {
             let warm = {
                 let mut idle = self.idle.lock().expect("idle browsers lock");
@@ -1008,7 +1076,7 @@ impl Browsers {
                 warm.spare = Spare::soon(&warm.browser, gated);
             }
             match tokio::time::timeout(REUSE_CEILING, warm.spare.take()).await {
-                Ok(Ok(tab)) => return Ok((tab, warm.served + 1)),
+                Ok(Ok(blank)) => return Ok((warm.browser, warm.served, Some(blank))),
                 // In the background: a browser that hangs must not hold up
                 // the session waiting for it to close.
                 _ => drop(tokio::spawn(warm.close())),
@@ -1016,7 +1084,7 @@ impl Browsers {
         }
         let browser = Arc::new(Browser::launch(options).await?);
         self.launches.add();
-        Ok((Blank::open(&browser, gated).await?, 1))
+        Ok((browser, 0, None))
     }
 
     /// Stops for good: starts no more sessions, ends each session still
@@ -1271,7 +1339,8 @@ impl Browsers {
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
-        let (blank, served) = self.tab(&options, gated).await?;
+        let shares = gate::shares(options.browser, mode);
+        let (blank, seat) = self.tab(&options, gated, shares).await?;
         let Blank {
             tab,
             tree,
@@ -1289,8 +1358,8 @@ impl Browsers {
             ToolResult::Ok(())
         };
         if let Err(e) = set.await {
-            drop((tab, tree));
-            close(browser).await;
+            drop(browser);
+            give_up(seat, tab, tree).await;
             return Err(e.into());
         }
         // Under a virtual clock the run clock is virtual time too (an
@@ -1414,10 +1483,8 @@ impl Browsers {
                 let _ = recorder.stop().await;
                 let _ = writer.append(Stream::Log, None, json!({"tool_error": e.message}));
                 let _ = writer.finish(RunOutcome::ToolError);
-                // Closed, not kept warm: it may hold what the start left
-                // half done.
-                drop((tab, tree));
-                close(browser).await;
+                drop(browser);
+                give_up(seat, tab, tree).await;
                 return Err(e);
             }
         };
@@ -1430,7 +1497,7 @@ impl Browsers {
             clock_preload,
             _catcher: catcher,
             gated,
-            served,
+            seat,
             device,
             cookies: tokio::sync::Mutex::new(world_cookies),
             trusted: options.trusted,
@@ -1640,7 +1707,7 @@ impl Browsers {
             let Page {
                 tab,
                 tree,
-                served,
+                seat,
                 gated,
                 trusted,
                 ..
@@ -1649,9 +1716,13 @@ impl Browsers {
             if let Ok(tab) = Arc::try_unwrap(tab) {
                 let browser = tab.browser().clone();
                 let closed = tab.close().await;
+                // The browser goes on for the others in it, if there are any.
+                let Left::Nobody { served, clean } = seat.leave(clean && closed.is_ok()) else {
+                    finished?;
+                    return stopped.map_err(Into::into);
+                };
                 let reusable = self.keep_warm
                     && clean
-                    && closed.is_ok()
                     && served < retire_after(browser.kind())
                     && !gone(&browser).await;
                 let mut instead = None;

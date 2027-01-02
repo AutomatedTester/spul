@@ -82,6 +82,11 @@ a page or a mail has the app's own address, such as `http://localhost:23041/rese
 what Spul records has `http://<service>/reset`. A port with no host before it stays,
 so a page that shows only "23041" differs from one run to the next.
 
+In Chrome and Edge, up to eight tests that run at the same time share one browser,
+each with cookies, storage and a network of its own. So each more takes little
+memory. In Firefox each has a browser to itself, and so has a test that records a
+tape.
+
 How many files run at once is up to your test runner. To have them run one by one,
 add `--test-concurrency=1` to `node --test` in your `test` script.
 
