@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { INTRO, steps as demo } from "../src/lib/demo.ts";
 import { errors, install, statements, steps, suite } from "../src/lib/home.ts";
-import { ROOT } from "../src/lib/repository.ts";
+import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 import { decoded, read } from "./pages.ts";
 
 /** Text as a reader sees it: a line may break anywhere in a sentence. */
@@ -60,5 +60,17 @@ test("the site is tested again when a file that a statement names changes", () =
   for (const file of new Set(statements.flatMap(({ shownBy }) => shownBy.map((one) => one.file)))) {
     assert.ok(declared.some((path) => file === path || file.startsWith(`${path}/`)), `spul.toml does not name ${file}`);
     assert.match(file, new RegExp(pattern), `ci.yml does not run the website's tests for ${file}`);
+  }
+});
+
+test("the home page leads to what a careful team reads first", () => {
+  const markdown = read("index.md");
+  for (const file of ["SECURITY.md", "CHANGELOG.md"]) {
+    assert.ok(existsSync(join(ROOT, file)), `${file} is gone`);
+    const address = `${REPOSITORY}/blob/${BRANCH}/${file}`;
+    assert.ok(html.includes(`href="${address}"`) && markdown.includes(`(${address})`), file);
+  }
+  for (const page of ["/docs/telemetry/", "/docs/versions/"]) {
+    assert.ok(html.includes(`href="${page}"`) && markdown.includes(`${page}index.md)`), page);
   }
 });
