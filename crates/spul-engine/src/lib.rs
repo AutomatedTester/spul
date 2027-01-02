@@ -29,7 +29,6 @@ pub mod home;
 mod kept;
 mod native;
 mod promote;
-mod quiet;
 pub mod record;
 mod redact;
 mod requests;

@@ -31,14 +31,31 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use crate::internet::{Host, Io};
+use crate::{
+    internet::{Host, Io},
+    quiet,
+};
 
 /// How a TLS connection starts.
 const TLS_HANDSHAKE: u8 = 0x16;
 
 /// How long a client says nothing in its tunnel before the proxy takes it
-/// to wait for the host to speak first, as one for mail does.
+/// to wait for the host to speak first, as one for mail does. Only time in
+/// which the machine runs counts.
 const SILENCE: Duration = Duration::from_secs(5);
+
+/// The same at a port of the web, where it is always the client that speaks
+/// first: one that is silent is slow. It is less than a service gets to
+/// settle, so that the test still hears which host it was.
+const SLOW: Duration = Duration::from_secs(20);
+
+fn patience(host: &Host) -> Duration {
+    if matches!(host.port, 80 | 443) {
+        SLOW
+    } else {
+        SILENCE
+    }
+}
 
 /// How long a client that has its answer may take to leave.
 const LEAVING: Duration = Duration::from_secs(1);
@@ -182,11 +199,14 @@ async fn read<A: Answers>(
     opening: A::Opening,
 ) {
     let mut first = [0];
-    match timeout(SILENCE, client.read(&mut first)).await {
-        Ok(Ok(1)) => {}
-        // One the client closes unused asked nothing.
-        Ok(_) => return,
-        Err(_) => return answers.unreadable(&host),
+    let read = tokio::select! {
+        biased;
+        read = client.read(&mut first) => read,
+        () = quiet::passes(patience(&host)) => return answers.unreadable(&host),
+    };
+    // One the client closes unused asked nothing.
+    if !matches!(read, Ok(1)) {
+        return;
     }
     let (rest, write) = tokio::io::split(client);
     let client = tokio::io::join(Cursor::new(first).chain(rest), write);
@@ -252,7 +272,7 @@ async fn converse<A: Answers>(
         .keep_alive(false)
         .serve_connection(TokioIo::new(client), service);
     let silent = async {
-        tokio::time::sleep(SILENCE).await;
+        quiet::passes(patience(&host)).await;
         if heard.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
