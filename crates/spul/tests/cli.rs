@@ -663,6 +663,46 @@ test("meets {other}", async () => {{
 }
 
 #[test]
+fn machines_share_the_tests_by_the_shard_each_is_given() {
+    let dir = package(r#""test":"node --test""#, "");
+    for name in ["cart", "pay"] {
+        let test =
+            format!("import {{ test }} from \"node:test\";\ntest(\"{name}\", () => {{}});\n");
+        std::fs::write(dir.path().join(format!("{name}.test.js")), test).unwrap();
+    }
+    let (code, said) = test_in(dir.path(), &["--shard", "1/2"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("app::opens") && said.contains("app::pay"),
+        "{said}"
+    );
+    assert!(!said.contains("app::cart"), "{said}");
+    let out = spul()
+        .args(["ci", "--shard", "2/2"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("app::cart") && !said.contains("app::pay"),
+        "{said}"
+    );
+    // More machines than files is no failure of the last.
+    let (code, said) = test_in(dir.path(), &["--shard", "4/4"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("none of the tests to run are in this part"),
+        "{said}"
+    );
+    for wrong in ["0/2", "3/2", "2"] {
+        let (code, said) = test_in(dir.path(), &["--shard", wrong]);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains("such as 1/4"), "{said}");
+    }
+}
+
+#[test]
 fn a_choice_of_no_tests_says_why() {
     let dir = package(r#""test":"node --test""#, "");
     let (code, said) = test_in(dir.path(), &["--name", "shuts"]);
