@@ -917,3 +917,187 @@ fn libraries_tests_and_what_is_installed_are_no_apps() {
     assert_eq!(code, 0, "{said}");
     assert!(!said.contains("found"), "{said}");
 }
+
+/// The hash of the tests in `e2e`, a package of their own.
+fn of_the_suite(root: &Path) -> String {
+    let graph = spul_build::driver::Driver::for_repo(root).graph().unwrap();
+    graph.node_of("npm:e2e").unwrap().hash.clone()
+}
+
+/// Tests in a package of their own run again when only the app changed,
+/// with nothing in `spul.toml` but what `spul init` wrote.
+#[test]
+fn a_change_to_an_app_reaches_tests_in_another_package() {
+    let python = |needs: &str| format!("[project]\nname = \"api\"\ndependencies = [{needs}]\n");
+    let django = python("\"django\", \"gunicorn\"");
+    let fastapi = python("\"fastapi[standard]\"");
+    let flask = python("\"flask\", \"gunicorn\"");
+    let manage = "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop.settings')\n";
+    let node = |needs: &str| {
+        format!(
+            r#"{{ "name": "app", "scripts": {{ "build": "x", "start": "node src/main.js" }}, "dependencies": {{ {needs} }} }}"#
+        )
+    };
+    let next = node(r#""next": "16", "react": "19""#)
+        .replace("node src/main.js", "next start")
+        .replace(r#""build": "x""#, r#""build": "next build""#);
+    let (nuxt, nest) = (node(r#""nuxt": "4""#), node(r#""@nestjs/core": "11""#));
+    let express = node(r#""express": "5""#);
+    let vite = |framework: &str| {
+        format!(
+            r#"{{ "name": "app", "scripts": {{ "build": "vite build" }}, "dependencies": {{ {framework} }}, "devDependencies": {{ "vite": "8" }} }}"#
+        )
+    };
+    let (react, vue) = (vite(r#""react": "19""#), vite(r#""vue": "3""#));
+    let svelte = vite(r#""svelte": "5""#);
+    let angular = r#"{ "name": "app", "scripts": { "build": "ng build" }, "dependencies": { "@angular/core": "22" } }"#;
+    let workspace = r#"{ "projects": { "store": { "projectType": "application", "root": "", "architect": { "build": { "builder": "@angular/build:application", "options": {} } } } } }"#;
+    let gems = "source \"https://rubygems.org\"\ngem \"rails\"\ngem \"pg\"\n";
+    // Each app's files, the first of which a change is made to.
+    let apps: &[(&str, &[(&str, &str)])] = &[
+        ("Next.js", &[("app/page.tsx", ""), ("package.json", &next)]),
+        (
+            "Next.js, exported",
+            &[
+                ("app/page.tsx", ""),
+                ("package.json", &next),
+                ("next.config.js", "module.exports = { output: 'export' };"),
+                (".gitignore", "/out/\n"),
+            ],
+        ),
+        (
+            "Nuxt",
+            &[
+                ("app/app.vue", ""),
+                ("package.json", &nuxt),
+                ("nuxt.config.ts", ""),
+            ],
+        ),
+        ("NestJS", &[("src/main.js", ""), ("package.json", &nest)]),
+        (
+            "Express",
+            &[("src/main.js", ""), ("package.json", &express)],
+        ),
+        (
+            "React",
+            &[
+                ("src/main.tsx", ""),
+                ("package.json", &react),
+                ("index.html", ""),
+                ("vite.config.ts", "export default {}"),
+            ],
+        ),
+        (
+            "Vue",
+            &[
+                ("src/App.vue", ""),
+                ("package.json", &vue),
+                ("index.html", ""),
+                ("vite.config.ts", "export default {}"),
+            ],
+        ),
+        (
+            "Svelte",
+            &[
+                ("src/App.svelte", ""),
+                ("package.json", &svelte),
+                ("index.html", ""),
+                ("vite.config.ts", "export default {}"),
+            ],
+        ),
+        (
+            "Angular",
+            &[
+                ("src/main.ts", ""),
+                ("package.json", angular),
+                ("angular.json", workspace),
+            ],
+        ),
+        (
+            "Django",
+            &[
+                ("shop/views.py", ""),
+                ("pyproject.toml", &django),
+                ("manage.py", manage),
+                ("shop/settings.py", ""),
+                ("shop/wsgi.py", ""),
+            ],
+        ),
+        (
+            "FastAPI",
+            &[
+                ("app/prices.py", ""),
+                ("pyproject.toml", &fastapi),
+                ("app/main.py", "app = FastAPI()"),
+            ],
+        ),
+        (
+            "Flask",
+            &[
+                ("prices.py", ""),
+                ("pyproject.toml", &flask),
+                ("app.py", "app = Flask(__name__)"),
+            ],
+        ),
+        (
+            "Rails",
+            &[
+                ("app/models/cart.rb", ""),
+                ("Gemfile", gems),
+                ("Gemfile.lock", ""),
+                ("bin/rails", ""),
+                ("config/routes.rb", ""),
+                (
+                    "config/database.yml",
+                    "production:\n  adapter: postgresql\n",
+                ),
+            ],
+        ),
+    ];
+    let suite = r#"{ "name": "e2e", "scripts": { "test": "node --test" }, "devDependencies": { "@spul/test": "0.1.0" } }"#;
+    let test = "import { test } from \"@spul/test\";\n";
+    let mut skipped = Vec::new();
+    for (name, app) in apps {
+        // In a directory beside the tests, and around them.
+        for dir in ["app/", ""] {
+            let placed: Vec<(String, &str)> = app
+                .iter()
+                .map(|(path, text)| (format!("{dir}{path}"), *text))
+                .collect();
+            let mut files: Vec<(&str, &str)> = placed
+                .iter()
+                .map(|(path, text)| (path.as_str(), *text))
+                .collect();
+            files.extend([
+                ("e2e/package.json", suite),
+                ("e2e/package-lock.json", "{}"),
+                ("e2e/front.test.ts", test),
+            ]);
+            // Spul takes no package for a project without one.
+            let lock = format!("{dir}package-lock.json");
+            if app.iter().any(|(path, _)| *path == "package.json") {
+                files.push((&lock, "{}"));
+            }
+            let (_dir, root) = repo(&files);
+            let (code, said) = init(&root, &["--config"]);
+            assert_eq!(code, 0, "{name}: {said}");
+            if *name == "Flask" {
+                // Nothing in its files says how it starts, so a person writes this.
+                let place = if dir.is_empty() { "." } else { "app" };
+                let toml = format!(
+                    "[services.app]\nstart = [\"flask\", \"run\"]\ndir = \"{place}\"\n\
+                     runtime = \"python\"\nport = 4001\n[slices.app]\nservices = [\"app\"]\n\
+                     [world]\nslice = \"app\"\n"
+                );
+                fs::write(root.join("spul.toml"), toml).unwrap();
+            }
+            assert!(root.join("spul.toml").exists(), "{name} in {dir:?}: {said}");
+            let before = of_the_suite(&root);
+            fs::write(root.join(files[0].0), "changed").unwrap();
+            if of_the_suite(&root) == before {
+                skipped.push(format!("{name} in {dir:?}"));
+            }
+        }
+    }
+    assert!(skipped.is_empty(), "skipped: {skipped:#?}");
+}

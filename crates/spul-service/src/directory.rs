@@ -38,30 +38,31 @@ impl Directory {
     /// Deletes what `server` kept there, without blocking the thread.
     pub(crate) async fn remove(self, server: &str) -> ToolResult<()> {
         let deleted = tokio::task::spawn_blocking(move || {
-            self.delete()
+            delete(self.path())
                 .map_err(|e| internal(format!("cannot delete {}: {e}", self.path().display())))
         });
         deleted
             .await
             .unwrap_or_else(|e| Err(internal(format!("deleting {server}'s data: {e}"))))
     }
+}
 
-    /// Deletes it, blocking the thread until that works or its time is up.
-    fn delete(&self) -> std::io::Result<()> {
-        let deadline = Instant::now() + DELETE_GRACE;
-        loop {
-            match std::fs::remove_dir_all(self.path()) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(_) if Instant::now() < deadline => std::thread::sleep(DELETE_EVERY),
-                done => return done,
-            }
+/// Deletes the directory `path`, if it is there, blocking the thread until
+/// that works or its time is up.
+pub(crate) fn delete(path: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + DELETE_GRACE;
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if Instant::now() < deadline => std::thread::sleep(DELETE_EVERY),
+            done => return done,
         }
     }
 }
 
 impl Drop for Directory {
     fn drop(&mut self) {
-        let _ = self.delete();
+        let _ = delete(self.path());
     }
 }
 

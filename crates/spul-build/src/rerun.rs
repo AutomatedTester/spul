@@ -24,7 +24,7 @@ pub struct Alone {
 
 impl Driver {
     /// The targets a change to `files` reaches that another such target
-    /// depends on, each after those it depends on itself. The tests of the
+    /// depends on or can open, each after those it depends on itself. The tests of the
     /// others read what these build, and an adapter builds only the target
     /// it tests.
     pub fn built_between(&self, files: &[PathBuf]) -> ToolResult<Vec<String>> {
@@ -54,6 +54,12 @@ impl Driver {
             }
             reached.insert(&node.id);
         }
+        let opened = self.opened(&graph, &owner)?;
+        let tests = opened
+            .iter()
+            .filter(|(id, _)| reached.contains(id.as_str()));
+        let apps = tests.flat_map(|(_, apps)| apps).map(String::as_str);
+        needed.extend(apps.filter(|app| reached.contains(app)));
         Ok(graph
             .nodes()
             .filter(|n| needed.contains(n.id.as_str()))
