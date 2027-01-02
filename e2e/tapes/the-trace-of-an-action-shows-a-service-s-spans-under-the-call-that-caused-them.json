@@ -1,7 +1,7 @@
 {
   "version": 1,
   "test": "@spul/e2e::the trace of an action shows a service's spans under the call that caused them",
-  "recorded_at": "2026-12-21T23:28:13Z",
+  "recorded_at": "2027-01-02T11:12:56Z",
   "entries": [
     {
       "request": {
@@ -16,7 +16,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"runs\": [\n    \"checkout-pass\",\n    \"checkout-fail\",\n    \"login-tool-error\",\n    \"search-running\",\n    \"runs-gated\",\n    \"runs-from-snapshot\",\n    \"discount-pass\",\n    \"discount-fail\"\n  ]\n}\n"
@@ -35,7 +35,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"checkout-pass\",\n  \"started_at\": \"2026-12-19T22:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:checkout-app\"\n  ]\n}\n"
@@ -54,7 +54,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"checkout-fail\",\n  \"started_at\": \"2026-12-19T22:05:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:checkout-app\"\n  ]\n}\n"
@@ -73,7 +73,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"login-tool-error\",\n  \"started_at\": \"2026-12-19T22:10:00Z\",\n  \"outcome\": \"tool_error\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:login-app\"\n  ]\n}\n"
@@ -92,7 +92,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"search-running\",\n  \"started_at\": \"2026-12-19T22:15:00Z\",\n  \"outcome\": \"running\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:search-app\"\n  ]\n}\n"
@@ -111,7 +111,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"runs-gated\",\n  \"started_at\": \"2026-12-20T15:30:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [\n    \"escaped: Worker setTimeout\"\n  ]\n}\n"
@@ -130,7 +130,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"runs-from-snapshot\",\n  \"started_at\": \"2026-12-20T16:15:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": []\n}\n"
@@ -149,10 +149,10 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
-        "body": "{\n  \"id\": \"discount-pass\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": []\n}\n"
+        "body": "{\n  \"id\": \"discount-pass\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": [],\n  \"test\": \"@spul/checkout::a discount code takes money off\"\n}\n"
       }
     },
     {
@@ -168,10 +168,10 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
-        "body": "{\n  \"id\": \"discount-fail\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": []\n}\n"
+        "body": "{\n  \"id\": \"discount-fail\",\n  \"started_at\": \"2026-12-21T09:05:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [],\n  \"test\": \"@spul/checkout::a discount code takes money off\"\n}\n"
       }
     },
     {
@@ -187,7 +187,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/jsonl; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\"seq\":0,\"t\":0,\"stream\":\"clock\",\"run\":\"discount-fail\",\"origin\":{\"process\":\"spul\"},\"body\":{\"kind\":\"start\",\"mode\":\"virtual\",\"wall\":\"2026-12-21T09:00:00Z\",\"seed\":7}}\n{\"seq\":1,\"t\":0,\"stream\":\"action\",\"run\":\"discount-fail\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"c5d4e42e6e747a78bde839875ad7b149\"},\"body\":{\"intent\":\"open\",\"url\":\"http://checkout.test/\",\"outcome\":\"pass\"}}\n{\"seq\":2,\"t\":0,\"stream\":\"tree\",\"run\":\"discount-fail\",\"cause\":\"open-1\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"c5d4e42e6e747a78bde839875ad7b149\"},\"body\":{\"version\":1,\"root\":{\"id\":\"n0\",\"role\":\"document\",\"name\":\"Checkout\",\"states\":[],\"actions\":[],\"bounds\":{\"x\":16,\"y\":0,\"width\":320,\"height\":32},\"children\":[{\"id\":\"n1\",\"role\":\"textbox\",\"name\":\"Discount code\",\"states\":[],\"actions\":[\"type\"],\"bounds\":{\"x\":16,\"y\":40,\"width\":320,\"height\":32},\"children\":[],\"value\":\"SPRING20\"},{\"id\":\"n2\",\"role\":\"button\",\"name\":\"Apply\",\"states\":[],\"actions\":[\"press\"],\"bounds\":{\"x\":16,\"y\":80,\"width\":320,\"height\":32},\"children\":[]},{\"id\":\"n3\",\"role\":\"status\",\"name\":\"Total £50.00\",\"states\":[],\"actions\":[],\"bounds\":{\"x\":16,\"y\":120,\"width\":320,\"height\":32},\"children\":[]}]}}}\n{\"seq\":3,\"t\":0,\"stream\":\"action\",\"run\":\"discount-fail\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"intent\":\"tap\",\"locator\":{\"role\":\"button\",\"name\":\"Apply\"},\"node\":\"n2\",\"outcome\":\"pass\"}}\n{\"seq\":4,\"t\":0,\"stream\":\"network\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"phase\":\"request\",\"request\":\"r1\",\"method\":\"PUT\",\"url\":\"http://checkout.test/api/carts/1/code\"}}\n{\"seq\":5,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:cart\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"request\",\"phase\":\"received\",\"method\":\"PUT\",\"path\":\"/api/carts/1/code\"}}\n{\"seq\":6,\"t\":0,\"stream\":\"network\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:cart\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"phase\":\"request\",\"request\":\"s1\",\"method\":\"POST\",\"url\":\"http://pricing.spul.test/quote\"}}\n{\"seq\":7,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:pricing\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"request\",\"phase\":\"received\",\"method\":\"POST\",\"path\":\"/quote\"}}\n{\"seq\":8,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:pricing\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"query\",\"database\":\"pricing\",\"statement\":\"SELECT percent FROM discount_tiers WHERE code = $1 AND min_cents <= $2\",\"rows\":2,\"duration_ms\":0.4}}\n{\"seq\":9,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:pricing\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"request\",\"phase\":\"answered\",\"method\":\"POST\",\"path\":\"/quote\",\"status\":200,\"duration_ms\":1.2}}\n{\"seq\":10,\"t\":0,\"stream\":\"network\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:cart\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"phase\":\"response\",\"request\":\"s1\",\"method\":\"POST\",\"url\":\"http://pricing.spul.test/quote\",\"status\":200,\"mime_type\":\"application/json\",\"duration_ms\":0,\"response_body\":\"sha256:54a9d4581d4cc95c26a997cd81f15e6b1c564f96e98798226d26c30faa3313d6\"}}\n{\"seq\":11,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:cart\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"query\",\"database\":\"cart\",\"statement\":\"UPDATE carts SET code = $2 WHERE id = $1\",\"rows\":1,\"duration_ms\":0.3}}\n{\"seq\":12,\"t\":0,\"stream\":\"service\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:cart\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"kind\":\"request\",\"phase\":\"answered\",\"method\":\"PUT\",\"path\":\"/api/carts/1/code\",\"status\":200,\"duration_ms\":2.6}}\n{\"seq\":13,\"t\":0,\"stream\":\"network\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"phase\":\"response\",\"request\":\"r1\",\"method\":\"PUT\",\"url\":\"http://checkout.test/api/carts/1/code\",\"status\":200,\"mime_type\":\"application/json\",\"duration_ms\":0,\"response_body\":\"sha256:6c9c3167dcd833930b2cafa85de35e4093047c624e992dec3bb7deb5acfe68bd\"}}\n{\"seq\":14,\"t\":0,\"stream\":\"tree\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"browser\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\"},\"body\":{\"diff\":{\"from_version\":1,\"to_version\":2,\"ops\":[{\"op\":\"change\",\"id\":\"n3\",\"fields\":{\"name\":\"Total £42.00\"}}]}}}\n{\"seq\":15,\"t\":0,\"stream\":\"span\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:pricing\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"9a1f3c5e7b2d4f60\",\"parent_span_id\":\"a3ce929d0e0e4736\"},\"body\":{\"name\":\"SELECT discount_tiers\",\"kind\":\"client\",\"start_unix_nano\":\"1766311200123400000\",\"end_unix_nano\":\"1766311200123900000\",\"status\":{\"code\":\"ok\"},\"attributes\":{\"db.system\":\"postgresql\"}}}\n{\"seq\":16,\"t\":0,\"stream\":\"span\",\"run\":\"discount-fail\",\"cause\":\"3\",\"origin\":{\"process\":\"service:pricing\",\"trace_id\":\"0434a14d7c5d15a2c564f6a1ec9e9fd1\",\"span_id\":\"a3ce929d0e0e4736\",\"parent_span_id\":\"3c4eb5a7ad7f522f\"},\"body\":{\"name\":\"POST /quote\",\"kind\":\"server\",\"start_unix_nano\":\"1766311200123000000\",\"end_unix_nano\":\"1766311200124100000\",\"status\":{\"code\":\"ok\"},\"attributes\":{\"http.request.method\":\"POST\",\"url.path\":\"/quote\"}}}\n{\"seq\":17,\"t\":0,\"stream\":\"action\",\"run\":\"discount-fail\",\"origin\":{\"process\":\"spul\"},\"body\":{\"intent\":\"assert\",\"locator\":{\"role\":\"status\",\"name\":\"Total £40.00\"},\"expect\":{\"visible\":true},\"outcome\":\"fail\",\"detail\":\"no status \\\"Total £40.00\\\"; found status \\\"Total £42.00\\\"\"}}\n"
@@ -206,7 +206,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:13 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:56 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"aligned\": 11,\n  \"baseline\": \"discount-pass\",\n  \"bytes\": 1700,\n  \"first\": {\n    \"causes\": [\n      {\n        \"baseline_seq\": 13,\n        \"line\": \"browser's PUT http://checkout.test/api/carts/1/code: response_body.cart.total_cents is 4200, was 4000\",\n        \"process\": \"browser\",\n        \"seq\": 13\n      },\n      {\n        \"baseline_seq\": 10,\n        \"line\": \"service:cart's POST http://pricing.spul.test/quote: response_body.discount_percent is 16, was 20\",\n        \"process\": \"service:cart\",\n        \"seq\": 10\n      },\n      {\n        \"baseline_seq\": 8,\n        \"line\": \"service:pricing's query SELECT percent FROM discount_tiers WHERE code = $1 AND min_cents <= $2: rows is 2, was 1\",\n        \"process\": \"service:pricing\",\n        \"seq\": 8\n      }\n    ],\n    \"counterpart\": {\n      \"body\": {\n        \"diff\": {\n          \"from_version\": 1,\n          \"ops\": [\n            {\n              \"fields\": {\n                \"name\": \"Total £40.00\"\n              },\n              \"id\": \"n3\",\n              \"op\": \"change\"\n            }\n          ],\n          \"to_version\": 2\n        }\n      },\n      \"cause\": \"3\",\n      \"origin\": {\n        \"process\": \"browser\",\n        \"trace_id\": \"0434a14d7c5d15a2c564f6a1ec9e9fd1\"\n      },\n      \"run\": \"discount-pass\",\n      \"seq\": 14,\n      \"stream\": \"tree\",\n      \"t\": 0\n    },\n    \"event\": {\n      \"body\": {\n        \"diff\": {\n          \"from_version\": 1,\n          \"ops\": [\n            {\n              \"fields\": {\n                \"name\": \"Total £42.00\"\n              },\n              \"id\": \"n3\",\n              \"op\": \"change\"\n            }\n          ],\n          \"to_version\": 2\n        }\n      },\n      \"cause\": \"3\",\n      \"origin\": {\n        \"process\": \"browser\",\n        \"trace_id\": \"0434a14d7c5d15a2c564f6a1ec9e9fd1\"\n      },\n      \"run\": \"discount-fail\",\n      \"seq\": 14,\n      \"stream\": \"tree\",\n      \"t\": 0\n    },\n    \"frames\": {},\n    \"kind\": \"changed\",\n    \"line\": \"event 14 (tree): tree.children[2].name is \\\"Total £42.00\\\"; the baseline discount-pass had \\\"Total £40.00\\\" at event 14, because browser's PUT http://checkout.test/api/carts/1/code: response_body.cart.total_cents is 4200, was 4000, because service:cart's POST http://pricing.spul.test/quote: response_body.discount_percent is 16, was 20, because service:pricing's query SELECT percent FROM discount_tiers WHERE code = $1 AND min_cents <= $2: rows is 2, was 1\",\n    \"process\": \"browser\"\n  },\n  \"outcome\": \"diverged\",\n  \"run\": \"discount-fail\",\n  \"same_inputs\": false\n}\n"

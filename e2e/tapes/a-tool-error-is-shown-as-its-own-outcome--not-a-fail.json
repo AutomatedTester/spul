@@ -1,7 +1,7 @@
 {
   "version": 1,
   "test": "@spul/e2e::a tool error is shown as its own outcome, not a fail",
-  "recorded_at": "2026-12-21T23:28:13Z",
+  "recorded_at": "2027-01-02T11:12:39Z",
   "entries": [
     {
       "request": {
@@ -16,7 +16,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"runs\": [\n    \"checkout-pass\",\n    \"checkout-fail\",\n    \"login-tool-error\",\n    \"search-running\",\n    \"runs-gated\",\n    \"runs-from-snapshot\",\n    \"discount-pass\",\n    \"discount-fail\"\n  ]\n}\n"
@@ -35,7 +35,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"checkout-pass\",\n  \"started_at\": \"2026-12-19T22:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:checkout-app\"\n  ]\n}\n"
@@ -54,7 +54,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"checkout-fail\",\n  \"started_at\": \"2026-12-19T22:05:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:checkout-app\"\n  ]\n}\n"
@@ -73,7 +73,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"login-tool-error\",\n  \"started_at\": \"2026-12-19T22:10:00Z\",\n  \"outcome\": \"tool_error\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:login-app\"\n  ]\n}\n"
@@ -92,7 +92,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"search-running\",\n  \"started_at\": \"2026-12-19T22:15:00Z\",\n  \"outcome\": \"running\",\n  \"nondeterminism\": [\n    \"wall-clock\",\n    \"live:search-app\"\n  ]\n}\n"
@@ -111,7 +111,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"runs-gated\",\n  \"started_at\": \"2026-12-20T15:30:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [\n    \"escaped: Worker setTimeout\"\n  ]\n}\n"
@@ -130,7 +130,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\n  \"id\": \"runs-from-snapshot\",\n  \"started_at\": \"2026-12-20T16:15:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": []\n}\n"
@@ -149,10 +149,10 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
-        "body": "{\n  \"id\": \"discount-pass\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": []\n}\n"
+        "body": "{\n  \"id\": \"discount-pass\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"pass\",\n  \"nondeterminism\": [],\n  \"test\": \"@spul/checkout::a discount code takes money off\"\n}\n"
       }
     },
     {
@@ -168,10 +168,10 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/json; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
-        "body": "{\n  \"id\": \"discount-fail\",\n  \"started_at\": \"2026-12-21T09:00:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": []\n}\n"
+        "body": "{\n  \"id\": \"discount-fail\",\n  \"started_at\": \"2026-12-21T09:05:00Z\",\n  \"outcome\": \"fail\",\n  \"nondeterminism\": [],\n  \"test\": \"@spul/checkout::a discount code takes money off\"\n}\n"
       }
     },
     {
@@ -187,7 +187,7 @@
         "headers": {
           "cache-control": "no-store",
           "content-type": "application/jsonl; charset=utf-8",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "{\"seq\":0,\"t\":0,\"stream\":\"clock\",\"run\":\"login-tool-error\",\"body\":{\"kind\":\"start\",\"mode\":\"real\",\"wall\":\"2026-12-19T22:10:00Z\"}}\n{\"seq\":1,\"t\":1000000,\"stream\":\"action\",\"run\":\"login-tool-error\",\"cause\":\"a1\",\"body\":{\"intent\":\"open\",\"url\":\"http://127.0.0.1:4200/login\",\"outcome\":\"pass\"}}\n{\"seq\":2,\"t\":26000000,\"stream\":\"network\",\"run\":\"login-tool-error\",\"cause\":\"a1\",\"body\":{\"phase\":\"response\",\"request\":\"2\",\"method\":\"GET\",\"url\":\"http://127.0.0.1:4200/login\",\"status\":200,\"duration_ms\":22}}\n{\"seq\":3,\"t\":36000000,\"stream\":\"tree\",\"run\":\"login-tool-error\",\"cause\":\"a1\",\"body\":{\"version\":1,\"root\":{\"id\":\"n0\",\"role\":\"document\",\"name\":\"Sign in\",\"states\":[],\"actions\":[],\"bounds\":{\"x\":0,\"y\":0,\"width\":480,\"height\":300},\"children\":[{\"id\":\"n1\",\"role\":\"textbox\",\"name\":\"Email\",\"value\":\"\",\"states\":[\"focusable\",\"editable\"],\"actions\":[\"focus\",\"type\"],\"bounds\":{\"x\":24,\"y\":90,\"width\":300,\"height\":32},\"children\":[]},{\"id\":\"n2\",\"role\":\"button\",\"name\":\"Sign in\",\"states\":[\"focusable\"],\"actions\":[\"press\"],\"bounds\":{\"x\":24,\"y\":140,\"width\":120,\"height\":36},\"children\":[]}]}}}\n{\"seq\":4,\"t\":41000000,\"stream\":\"frame\",\"run\":\"login-tool-error\",\"cause\":\"a1\",\"body\":{\"blob\":\"sha256:77bcdfb2bbb76d2bf7bd1007823f55a333eaa7335b104447b2da399155463a35\",\"media_type\":\"image/svg+xml\"}}\n{\"seq\":5,\"t\":441000000,\"stream\":\"action\",\"run\":\"login-tool-error\",\"cause\":\"a2\",\"body\":{\"intent\":\"tap\",\"locator\":{\"role\":\"button\",\"name\":\"Sign in\"},\"node\":\"n2\",\"outcome\":\"tool_error\",\"detail\":\"browser disconnected before the tap was confirmed\"}}\n{\"seq\":6,\"t\":442000000,\"stream\":\"log\",\"run\":\"login-tool-error\",\"cause\":\"a2\",\"body\":{\"level\":\"error\",\"source\":\"spul\",\"text\":\"browser disconnected: Chromium exited with signal 9\"}}\n"
@@ -205,7 +205,7 @@
         "status": 404,
         "headers": {
           "cache-control": "no-store",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         }
       }
@@ -224,7 +224,7 @@
           "cache-control": "public, max-age=31536000, immutable",
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
           "content-type": "image/svg+xml",
-          "date": "Mon, 21 Dec 2026 23:28:14 GMT",
+          "date": "Sat, 02 Jan 2027 11:12:39 GMT",
           "x-content-type-options": "nosniff"
         },
         "body": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"480\" height=\"300\" viewBox=\"0 0 480 300\"><rect width=\"480\" height=\"300\" fill=\"#f8fafc\"/><rect width=\"480\" height=\"48\" fill=\"#2563eb\"/><text x=\"24\" y=\"31\" font-size=\"20\" fill=\"#fff\" font-family=\"sans-serif\">Sign in</text><g font-family=\"sans-serif\"><text x=\"24\" y=\"96\" font-size=\"18\" fill=\"#111\">Email: ____</text><text x=\"24\" y=\"128\" font-size=\"18\" fill=\"#111\">[ Sign in ]</text></g></svg>\n"

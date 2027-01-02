@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { find, outline, type AxNode } from "../src/outline.ts";
 import type { Locator } from "../src/outline.ts";
 import { REMEMBERED_RUN, formatHash, initial, loaded, parseHash, render, startingRun, update, type State } from "../src/view.ts";
-import type { DivergeResult } from "../src/model.ts";
+import type { DivergeResult, Run } from "../src/model.ts";
 import { fixture, fixtureIds } from "./helpers.ts";
 
 const blobUrl = (hash: string) => `timelines/blobs/${hash.slice(7)}`;
@@ -34,9 +34,115 @@ test("before any run is chosen the view says what to do", () => {
   const ax = view(withRuns());
   one(ax, { role: "heading", name: "Spul live view" });
   one(ax, { role: "navigation", name: "Runs" });
-  for (const id of fixtureIds()) one(ax, { role: "button", name: id, within: { role: "navigation", name: "Runs" } });
+  for (const name of new Set(fixtureIds().map((id) => fixture(id).run.test ?? id))) one(ax, { role: "button", name, within: { role: "navigation", name: "Runs" } });
   one(ax, { role: "note", name: "Choose a run to see its timeline." });
   assert.equal(find(ax, { role: "table", name: "Events" }).length, 0);
+});
+
+/** A run of a test, as Spul records it. */
+const ran = (id: string, at: string, outcome: Run["outcome"], name?: string): Run => ({
+  id,
+  started_at: `2027-01-02T${at}Z`,
+  outcome,
+  nondeterminism: [],
+  ...(name === undefined ? {} : { test: name }),
+});
+const PAYS = "@acme/shop::pays for a mug";
+const ADDS = "@acme/shop::adds a mug";
+
+/** The run list, top to bottom: its headings and buttons. */
+function listed(state: State): string[] {
+  const out: string[] = [];
+  const walk = (node: AxNode): void => {
+    if (node.role === "heading" || node.role === "button") out.push(`${node.role} ${node.name}`);
+    node.children.forEach(walk);
+  };
+  walk(one(view(state), { role: "navigation", name: "Runs" }));
+  return out;
+}
+
+test("the run list names each test once, by its newest run, with failures first", () => {
+  const runs = [
+    ran("r-1", "10:00:00", "fail", ADDS),
+    ran("r-2", "10:00:01", "pass", PAYS),
+    ran("r-4", "11:00:01", "fail", PAYS),
+    ran("r-3", "11:00:00", "pass", ADDS),
+    ran("r-5", "11:00:02", "tool_error", "@acme/shop::logs in"),
+    ran("r-6", "11:00:03", "running", "@acme/shop::searches"),
+    ran("r-7", "11:00:04", "fail", "@acme/admin::logs in"),
+  ];
+  // ADDS failed once and passes now, so it is not among the failures.
+  assert.deepEqual(listed({ ...initial(), runs }), [
+    "heading Runs",
+    "heading Failed",
+    "button @acme/admin::logs in",
+    `button ${PAYS}`,
+    "heading Spul could not tell",
+    "button @acme/shop::logs in",
+    "heading Running",
+    "button @acme/shop::searches",
+    "heading Passed",
+    `button ${ADDS}`,
+  ]);
+});
+
+test("of a test's runs in one second, the one with the higher count is its newest", () => {
+  const runs = [ran("r-1-9", "10:00:00", "pass", PAYS), ran("r-1-10", "10:00:00", "fail", PAYS)];
+  assert.deepEqual(one(view({ ...initial(), runs }), { role: "button", name: PAYS }).el!.onClick, { type: "run", id: "r-1-10" });
+  assert.deepEqual(listed({ ...initial(), runs: runs.reverse() }), ["heading Runs", "heading Failed", `button ${PAYS}`]);
+});
+
+test("runs that name no test, such as builds, are listed by id after the tests", () => {
+  const runs = [ran("r-1", "10:00:00", "fail"), ran("r-2", "10:00:01", "pass"), ran("r-3", "09:00:00", "pass", PAYS)];
+  assert.deepEqual(listed({ ...initial(), runs }), [
+    "heading Runs",
+    "heading Passed",
+    `button ${PAYS}`,
+    "heading Runs that name no test",
+    "button r-2",
+    "button r-1",
+  ]);
+});
+
+test("a test that fails in one browser is not hidden by its pass in another", () => {
+  const on = (run: Run, browser: string): Run => ({ ...run, platform: { name: "web", browser } });
+  const runs = [on(ran("r-1", "10:00:00", "fail", PAYS), "chrome"), on(ran("r-2", "10:00:01", "pass", PAYS), "firefox"), on(ran("r-3", "10:00:02", "pass", ADDS), "firefox")];
+  assert.deepEqual(listed({ ...initial(), runs }), [
+    "heading Runs",
+    "heading Failed",
+    `button ${PAYS} (chrome)`,
+    "heading Passed",
+    `button ${ADDS}`,
+    `button ${PAYS} (firefox)`,
+  ]);
+});
+
+test("a test's button opens its newest run, and its earlier runs are listed while one of its runs is open", () => {
+  const runs = [ran("r-1", "10:00:00", "pass", PAYS), ran("r-2", "11:00:00", "fail", PAYS), ran("r-3", "11:00:01", "pass", ADDS)];
+  const state = { ...initial(), runs };
+  const button = one(view(state), { role: "button", name: PAYS });
+  assert.deepEqual(button.el!.onClick, { type: "run", id: "r-2" });
+  assert.deepEqual(button.states, []);
+  assert.equal(find(view(state), { role: "button", name: "r-1" }).length, 0);
+
+  const newest = view(loaded(state, runs[1]!, []));
+  assert.deepEqual(one(newest, { role: "button", name: PAYS }).states, ["current"]);
+  const earlier = { role: "list", name: `Earlier runs of ${PAYS}` };
+  const old = one(newest, { role: "button", name: "r-1", within: earlier });
+  assert.deepEqual(old.el!.onClick, { type: "run", id: "r-1" });
+  assert.equal(old.el!.attrs["aria-describedby"], "run-outcome-r-1");
+
+  const older = view(loaded(state, runs[0]!, []));
+  assert.deepEqual(one(older, { role: "button", name: PAYS }).states, []);
+  assert.deepEqual(one(older, { role: "button", name: "r-1", within: earlier }).states, ["current"]);
+});
+
+test("a run of a test is headed by the test's name, and says which run it is", () => {
+  const run = ran("r-1", "10:00:00", "pass", PAYS);
+  const ax = view(loaded({ ...initial(), runs: [run] }, run, []));
+  one(ax, { role: "heading", name: PAYS });
+  one(ax, { role: "note", name: "Run r-1" });
+  assert.equal(find(ax, { role: "heading", name: "Run r-1" }).length, 0);
 });
 
 test("a load error is shown as an alert", () => {

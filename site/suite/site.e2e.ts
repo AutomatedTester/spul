@@ -110,7 +110,7 @@ test("the demo follows a failed test to its cause", async (session) => {
   // page of its own.
   await expect(app.role("iframe", "Spul live view")).toBeVisible();
   await app.link("Open the live view on a page of its own").tap();
-  await expect(app.heading("Run discount-failed")).toBeVisible();
+  await expect(app.role("note", "Run discount-failed")).toBeVisible();
   const { event } = steps.at(-1)!;
   await app.region("First divergence from discount-passed").button(`Show event ${event}`).tap();
   await expect(app.heading(`Event ${event}`)).toBeVisible();
@@ -119,6 +119,10 @@ test("the demo follows a failed test to its cause", async (session) => {
 test("the demo has the run that passed too", async (session) => {
   const { app } = session;
   await open(session, "/demo/live/view.html");
+  // Its test failed last, and the run before that is listed once it is chosen.
+  const name = "@spul/checkout::whole: a discount code takes 10% off";
+  await app.navigation("Runs").list("Failed").button(name).tap();
+  await expect(app.heading(name)).toBeVisible();
   await app.navigation("Runs").button("discount-passed").tap();
-  await expect(app.heading("Run discount-passed")).toBeVisible();
+  await expect(app.role("note", "Run discount-passed")).toBeVisible();
 });

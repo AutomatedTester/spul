@@ -13,7 +13,15 @@ export class LiveView {
 
   title(): Element { return this.session.app.heading("Spul live view"); }
   runs(): Element { return this.session.app.navigation("Runs"); }
+  /** A run that names no test, by its id. */
   run(id: string): Element { return this.runs().button(id); }
+  /** A test, which stands for its newest run, under its outcome: "Failed" or "Passed". */
+  test(name: string, under: string): Element { return this.runs().list(under).button(name); }
+  /** One of the test's runs before its newest. */
+  earlierRun(test: string, id: string): Element { return this.runs().list(`Earlier runs of ${test}`).button(id); }
+  testHeading(name: string): Element { return this.session.app.heading(name); }
+  /** Which run of its test is open. */
+  runNote(id: string): Element { return this.session.app.role("note", `Run ${id}`); }
   runHeading(id: string): Element { return this.session.app.heading(`Run ${id}`); }
   outcome(outcome: Outcome): Element { return this.session.app.status(`Outcome: ${outcome}`); }
 
