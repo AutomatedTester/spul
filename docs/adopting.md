@@ -89,6 +89,10 @@ tape.
 
 The tests of components run side by side too.
 
+A browser has one clipboard for all its tests. So a test that pastes what it copied
+needs a browser to itself: give it `"clipboard-read" = "granted"` in the `permissions`
+of its `device`.
+
 Spul runs half as many test files at once as the machine has cores, which leaves the
 other half for your app and the browser. On Linux it runs fewer when there is little
 memory: one for each 512 MB that is free. The tests in one file always run in order.
