@@ -325,10 +325,16 @@ fn service_node(
 }
 
 fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Target> {
-    let empty = database.engine == DatabaseEngine::Mongodb && database.built_by().is_none();
+    let may_be_empty = matches!(
+        database.engine,
+        DatabaseEngine::Mongodb | DatabaseEngine::Sqlite
+    );
+    let empty = may_be_empty && database.migrations.is_none() && database.migrate.is_none();
     if database.engine == DatabaseEngine::Redis || empty {
-        // It starts empty, so nothing else decides what is in it.
-        let stamps = vec![format!("engine {:?}", database.engine)];
+        // It starts empty, so nothing else decides what is in it. The service
+        // is told where those beside it are.
+        let mut stamps = vec![format!("engine {:?}", database.engine)];
+        stamps.extend(database.also.as_ref().map(|also| format!("also {also:?}")));
         let id = format!("{DATABASE}{name}");
         return Ok(node(id, BTreeSet::new(), BTreeSet::new(), stamps));
     }

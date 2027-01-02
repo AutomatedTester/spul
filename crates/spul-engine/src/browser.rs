@@ -1259,6 +1259,9 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        if world.as_ref().is_some_and(|w| w.cookies.is_some()) {
+            return Err(ToolError::NotImplemented("a [world] with cookies").into());
+        }
         let headers = world.as_ref().and_then(|w| w.headers.as_ref());
         if !gated && headers.is_some_and(|h| !h.is_empty()) {
             let what = "headers in a world whose network is open, but in front of a slice,";
@@ -1821,15 +1824,15 @@ impl Browsers {
             Lifecycle::Offline => Sent::Offline(true),
             Lifecycle::Online => Sent::Offline(false),
             Lifecycle::CloseTab => Sent::CloseTab,
+            Lifecycle::Reload => Sent::Reload,
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::Push
-            | Lifecycle::Reload => {
+            | Lifecycle::Push => {
                 let missing = ToolError::NotImplemented(
-                    "app.lifecycle, but for back, forward, close_tab, offline and online,",
+                    "app.lifecycle, but for back, forward, reload, close_tab, offline and online,",
                 );
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
@@ -1872,9 +1875,25 @@ impl Browsers {
         params: AssertStateParams,
     ) -> EngineResult<AssertResult> {
         let live = self.get(session).await?;
-        let result = match live.follow(None).await {
-            Ok(_) => actor(&live).assert_state(&params).await,
-            Err(e) => Err(e),
+        let result = match (live.follow(None).await, params.expect.url.is_some()) {
+            (Err(e), _) => Err(e),
+            (Ok(_), true) => {
+                let page = live.page("checking the address of a native app")?;
+                if !live.opened.load(Ordering::SeqCst) {
+                    // What a restored snapshot left there is not the app's.
+                    let result = Err(Error::new(
+                        ErrorKind::NotActionable,
+                        "the app has opened no page, so there is no address to check",
+                    ));
+                    live.note(&result, |r: &AssertResult| r.outcome);
+                    return result;
+                }
+                let address = page.tab.address().await;
+                address
+                    .map_err(Error::from)
+                    .and_then(|url| spul_act::assert_url(&url, &params))
+            }
+            (Ok(_), false) => actor(&live).assert_state(&params).await,
         };
         let result = live.with_refusals(result).await;
         let result = live.unless_misled(result).await;
@@ -2371,6 +2390,8 @@ enum Sent {
     Step(HistoryStep, &'static str),
     /// The tab in front closes, and the one it was opened from is in front.
     CloseTab,
+    /// The page is loaded again.
+    Reload,
     /// Whether the app has no network from now on.
     Offline(bool),
 }
@@ -2402,8 +2423,13 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
     // What a restored snapshot left in the tab is not the app's.
     let opened = live.opened.load(Ordering::SeqCst);
     let mut before_the_app = None;
+    let mut from = SettleFrom::Lifecycle;
+    let mut reloaded = None;
     match sent {
         Sent::Step(_, name) if !opened => return Err(nowhere(name)),
+        Sent::Reload if !opened => {
+            return Err(failed("the app has opened no page to load again".into()));
+        }
         Sent::Offline(_) if !opened => {
             let why = "there is no app yet to lose or get back its network: open it first";
             return Err(failed(why.into()));
@@ -2419,6 +2445,20 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
             Traversed::BeforeTheApp => before_the_app = Some(name),
             _ => {}
         },
+        Sent::Reload => {
+            if live.offline.load(Ordering::SeqCst) && tab.reload_passes_a_worker().await? {
+                let what = "loading an offline app with a service worker again, in Firefox,";
+                return Err(ToolError::NotImplemented(what).into());
+            }
+            // For what to say if it does not come.
+            let url = tab.address().await?;
+            // No component is mounted afterwards, even if no page comes.
+            *live.mounted.lock().await = None;
+            let again = tab.reload().await;
+            again.map_err(|e| live.did_not_load(&url, e))?;
+            reloaded = Some(url);
+            from = SettleFrom::Load;
+        }
         Sent::Offline(offline) => {
             if let Some(gate) = live.gate.lock().await.as_ref() {
                 gate.set_offline(offline);
@@ -2427,7 +2467,7 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
             live.offline.store(offline, Ordering::SeqCst);
         }
     }
-    let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
+    let mut settled = live.settle(from, Some(&cause)).await?;
     if before_the_app.is_some() {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
@@ -2450,6 +2490,10 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
     )?;
     if let Some(name) = before_the_app {
         return Err(nowhere(name));
+    }
+    if let Some(url) = reloaded {
+        let came = tab.loaded().await;
+        came.map_err(|e| live.did_not_load(&url, e))?;
     }
     Ok(AppLifecycleResult { version, seq })
 }

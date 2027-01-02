@@ -20,9 +20,9 @@
 //! A redirect keeps the request id and raises `redirect_count`. `source` is
 //! the BiDi log entry type, usually `console` or `javascript`.
 //!
-//! The browser's own request for `/favicon.ico`, which no page asked for, is
-//! left out: Firefox makes it in its own time, so it would come at another
-//! place in each run of the same test, or not at all.
+//! The browser's own request for a page's icon ([`is_browser_favicon`]) is
+//! left out: it makes it in its own time, so it would come at another place in
+//! each run of the same test, or not at all.
 //!
 //! Frames are `{blob, media_type: "image/png"}` on the frame stream. Every
 //! event carries the cause set with [`Recorder::set_cause`], if any.
