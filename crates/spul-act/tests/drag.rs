@@ -328,3 +328,46 @@ async fn a_drag_starts_where_it_is_aimed_on_a_touch_screen() {
     );
     page.close().await;
 }
+
+/// A page longer than the window, with something to drop on at its lower edge.
+/// It works for as long as a slow machine would once the drag is there.
+fn edge(place: &str) -> String {
+    format!(
+        "<!doctype html><title>Edge</title><style>body {{ margin: 0; height: 3000px }}
+           [role=button] {{ height: 30px; width: 200px }}
+           #bin {{ {place}; bottom: 0; left: 0 }} #root {{ position: relative; height: 100vh }}</style>
+         <p role=log id=log></p>
+         <div id=root><div role=button draggable=true id=item>Item</div>
+           <div role=button id=bin>Bin</div></div>
+         <script>
+           item.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');
+           let busy;
+           bin.ondragover = (e) => {{ e.preventDefault(); busy ??= setTimeout(() => {{}}, 700); }};
+           bin.ondrop = (e) => {{ e.preventDefault(); log.textContent += `dropped, `; }};
+         </script>"
+    )
+}
+
+/// The browser scrolls a page by itself while a drag is held near its edge, and
+/// Chrome never says that this scroll ended.
+#[tokio::test]
+async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    for place in ["position: fixed", "position: absolute"] {
+        let Some(page) = Page::open(&edge(place)).await else {
+            return;
+        };
+        page.act(drag(by("button", "Item"), by("button", "Bin")))
+            .await
+            .unwrap();
+        assert_eq!(page.log().await, ["dropped"], "{place}");
+        // It is at rest again, and hears what comes next.
+        page.act(drag(by("button", "Item"), by("button", "Bin")))
+            .await
+            .unwrap();
+        assert_eq!(page.log().await, ["dropped", "dropped"], "{place}");
+        page.close().await;
+    }
+}

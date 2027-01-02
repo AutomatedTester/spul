@@ -864,6 +864,47 @@ test("elsewhere, a scroll waits for scrollend however long it takes", async () =
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("elsewhere, a scroll under a pressed mouse settles once scrolling stops", async () => {
+  // Chrome scrolls the page under a selection near its edge, and never says
+  // that it stopped.
+  const p = installed();
+  p.fire("pointerdown", { pointerType: "mouse" });
+  p.fire("pointerup");
+  p.fire("scroll");
+  for (let i = 0; i < 4; i++) p.runFrames();
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });
+  p.runFrames();
+  await tick();
+  assert.equal(p.sent.at(-1)?.type, "idle");
+  // The next wheel is no matter of the mouse's press.
+  p.fire("wheel", {});
+  p.fire("scroll");
+  for (let i = 0; i < 20; i++) p.runFrames();
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });
+  p.fire("scrollend");
+  await tick();
+  assert.equal(p.sent.at(-1)?.type, "idle");
+});
+
+test("a scroll under what the browser drags is no work", async () => {
+  const p = installed();
+  p.fire("dragover");
+  p.fire("scroll");
+  await tick();
+  assert.ok(!p.sent.some((m) => m.type === "busy" && m.reasons.includes("scroll")));
+  // Its last one can come after the drop.
+  p.fire("drop");
+  p.fire("dragend");
+  p.fire("scroll");
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });
+  for (let i = 0; i < 5; i++) p.runFrames();
+  await tick();
+  assert.equal(p.sent.at(-1)?.type, "idle");
+});
+
 test("a scroll that ends and starts again is counted once", async () => {
   const p = installedInFirefox();
   p.fire("scroll");
