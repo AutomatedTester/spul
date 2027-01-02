@@ -480,7 +480,9 @@ var __spulClock = (() => {
       animations();
       return clock.reasons();
     };
+    const realDate = win.Date;
     installDate(win, () => Math.floor(clock.now));
+    installCookies(win, () => clock.now, () => realDate.now());
     if (win.performance) {
       Object.defineProperty(win.performance, "now", {
         value: () => clock.sinceStart,
@@ -515,6 +517,40 @@ var __spulClock = (() => {
   }
   function installClock(send, config) {
     return installClockOn(globalThis, send, config);
+  }
+  function installCookies(win, now, realNow) {
+    const proto = win.Document?.prototype;
+    const own = proto && Object.getOwnPropertyDescriptor(proto, "cookie");
+    const write = own?.set;
+    if (own && write) {
+      Object.defineProperty(proto, "cookie", {
+        ...own,
+        set(value) {
+          write.call(this, lasting(String(value), now()));
+        }
+      });
+    }
+    const store = win.CookieStore?.prototype;
+    const set = store?.set;
+    if (store && set) {
+      store.set = function(...args) {
+        const given = args[0];
+        if (typeof given === "object" && typeof given?.expires === "number") {
+          args = [{ ...given, expires: realNow() + given.expires - now() }];
+        }
+        return set.apply(this, args);
+      };
+    }
+  }
+  function lasting(cookie, now) {
+    let at = NaN;
+    for (const attribute of cookie.split(";").slice(1)) {
+      const [name = "", ...value] = attribute.split("=");
+      const called = name.trim().toLowerCase();
+      if (called === "max-age") return cookie;
+      if (called === "expires") at = Date.parse(value.join("="));
+    }
+    return Number.isNaN(at) ? cookie : `${cookie}; max-age=${Math.max(0, Math.ceil((at - now) / 1e3))}`;
   }
   function installDate(win, now) {
     const NativeDate = win.Date;
