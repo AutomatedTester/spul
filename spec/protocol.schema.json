@@ -1148,8 +1148,10 @@
       "type": "object",
       "required": ["selection"],
       "properties": {
-        "selection": { "enum": ["all", "affected"] },
-        "filter": { "type": "string" },
+        "selection": { "description": "all runs every test and the static checks. affected leaves out what has passed on the same inputs. failed runs the tests that failed, or that Spul could not run, when they last ran.", "enum": ["all", "affected", "failed"] },
+        "filter": { "description": "Runs only the tests of the targets it keeps: terms with commas between them, which a target's id contains, or must not where a term starts with !.", "type": "string" },
+        "files": { "description": "Runs only the tests in these test files, or in those below these directories. Relative to the repository, with forward slashes. With files, name or selection failed, no static check runs.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "name": { "description": "Runs only the tests whose name contains this, as the name of an item gives it, in the same case. A name as it is in an item picks that test.", "type": "string", "minLength": 1 },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false

@@ -1606,7 +1606,7 @@ mod tests {
         let params = spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::All,
             filter: Some("npm:@x/a".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         // The script's own output is one of the package's inputs, so read
         // the hash before it runs.
@@ -1752,7 +1752,7 @@ mod tests {
         let params = TestRunParams {
             selection,
             filter: Some("npm:@x/lib".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         let report = Driver::for_repo(root).test(&params).unwrap();
         report.items[0].outcome

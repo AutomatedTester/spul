@@ -1783,7 +1783,7 @@ class Broken(SimpleTestCase):
         let params = spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::All,
             filter: Some("py:app".into()),
-            max_bytes: None,
+            ..Default::default()
         };
         // The test's own output is one of the project's inputs, so read
         // the hash before it runs.

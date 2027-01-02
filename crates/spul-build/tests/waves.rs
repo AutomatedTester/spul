@@ -111,7 +111,7 @@ impl Repo {
         let params = TestRunParams {
             selection,
             filter: filter.map(str::to_string),
-            max_bytes: None,
+            ..Default::default()
         };
         let report = self.driver().test(&params).unwrap();
         (report, std::mem::take(&mut self.fake.ran.lock().unwrap()))

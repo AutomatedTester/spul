@@ -371,7 +371,7 @@ fn test(root: &Path, managers: &Path) -> Vec<RunItem> {
     let params = TestRunParams {
         selection: Selection::Affected,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     driver(root, managers).test(&params).unwrap().items
 }

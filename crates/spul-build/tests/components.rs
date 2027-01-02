@@ -413,7 +413,7 @@ fn testing_a_component_builds_its_page_and_runs_its_tests() {
         .test(&spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
     let mut names: Vec<(&str, ItemOutcome)> = report
@@ -442,7 +442,7 @@ fn testing_a_component_builds_its_page_and_runs_its_tests() {
         .test(&spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(again
@@ -454,7 +454,7 @@ fn testing_a_component_builds_its_page_and_runs_its_tests() {
         .test(&spul_protocol::protocol::TestRunParams {
             selection: spul_protocol::protocol::Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
     let failed: Vec<&str> = changed

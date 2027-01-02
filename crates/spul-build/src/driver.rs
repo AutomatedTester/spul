@@ -540,7 +540,7 @@ impl Driver {
             self.test(&TestRunParams {
                 selection: Selection::All,
                 filter: None,
-                max_bytes: None,
+                ..Default::default()
             })?
             .items,
         );
@@ -775,7 +775,7 @@ impl<'a> Watcher<'a> {
         let test = self.driver.test(&TestRunParams {
             selection: Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         })?;
         // Only now, so a step that fails is retried on the next poll.
         let changed = change.changed.clone();
@@ -1340,7 +1340,7 @@ mod tests {
         TestRunParams {
             selection: Selection::Affected,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         }
     }
 
@@ -1348,7 +1348,7 @@ mod tests {
         TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         }
     }
 
@@ -1508,7 +1508,7 @@ mod tests {
         d.test(&TestRunParams {
             selection: Selection::All,
             filter: Some("lib".into()),
-            max_bytes: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(repo.fake.calls(), ["test fake:lib", "check fake:lib"]);
@@ -1535,7 +1535,7 @@ mod tests {
             .test(&TestRunParams {
                 selection: Selection::All,
                 filter: Some("app".into()),
-                max_bytes: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(repo.fake.calls(), ["test fake:app", "check fake:app"]);
@@ -1554,7 +1554,7 @@ mod tests {
         let params = TestRunParams {
             selection: Selection::All,
             filter: Some(filter.into()),
-            max_bytes: None,
+            ..Default::default()
         };
         repo.driver().test(&params).unwrap();
         repo.fake.calls()
@@ -1585,7 +1585,7 @@ mod tests {
             let test = d.test(&TestRunParams {
                 selection: Selection::Affected,
                 filter: filter.clone(),
-                max_bytes: None,
+                ..Default::default()
             });
             for r in [d.build(&only(filter.clone())), test] {
                 let said = r.unwrap_err().to_string();
