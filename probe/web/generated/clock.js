@@ -123,7 +123,7 @@ var __spulClock = (() => {
       setTimer(() => target === location.href ? location.reload() : location.replace(target), first.ms);
     };
     navigation.addEventListener("navigate", (e) => {
-      if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+      if (!held || !e.cancelable || e.userInitiated || e.sourceElement || scripted()) return;
       if (e.destination.url !== held.target || realNow() < held.from) return;
       held = void 0;
       e.preventDefault();

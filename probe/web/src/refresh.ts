@@ -34,6 +34,8 @@ interface NavigateEvent {
   readonly cancelable: boolean;
   readonly userInitiated?: boolean;
   readonly destination: { readonly url: string };
+  /** The link or form it began at, also when a script clicked or sent that. */
+  readonly sourceElement?: unknown;
   preventDefault(): void;
 }
 
@@ -95,7 +97,8 @@ export function holdRefresh(
     setTimer(() => (target === location.href ? location.reload() : location.replace(target)), first.ms);
   };
   navigation.addEventListener("navigate", (e) => {
-    if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+    // Firefox's stack does not show the script that sends a form or clicks a link.
+    if (!held || !e.cancelable || e.userInitiated || e.sourceElement || scripted()) return;
     if (e.destination.url !== held.target || realNow() < held.from) return;
     held = undefined;
     e.preventDefault();
