@@ -2856,6 +2856,12 @@ mod tests {
         assert!(!hidden.headed);
         assert!(args(hidden).contains("--headless=new"));
 
+        // A suite that asks for a size itself means it.
+        let mut asked =
+            json!({"alwaysMatch": {"goog:chromeOptions": {"args": ["--window-size=1400,900"]}}});
+        launched("1").apply_for_driver(&mut asked);
+        assert_eq!(asked.to_string().matches("--window-size").count(), 1);
+
         let firefox = LaunchOptions {
             headed: true,
             ..firefox()
