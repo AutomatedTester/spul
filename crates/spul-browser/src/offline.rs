@@ -61,8 +61,8 @@ const ATTACHED: &str = "goog:cdp.Target.attachedToTarget";
 /// runs changes, either way. So Spul does, by Chrome's own command, as BiDi has
 /// none for a worker. An intercept would not do: Chrome's BiDi now and then
 /// lets go of a worker's request without a word
-/// (<https://issues.chromium.org/issues/600788949>). Once Chrome's BiDi tells
-/// those that run, this can go.
+/// (<https://issues.chromium.org/issues/600788949>). Once its BiDi tells those
+/// that run (<https://issues.chromium.org/issues/601968430>), this can go.
 #[derive(Debug)]
 pub(crate) struct Workers {
     started: mpsc::UnboundedReceiver<BidiEvent>,
