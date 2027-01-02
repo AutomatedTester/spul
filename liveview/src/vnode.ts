@@ -38,3 +38,6 @@ function flatten(children: ChildArg[]): Child[] {
   }
   return out;
 }
+
+/** An id-safe form of any string. */
+export const idPart = (s: string): string => s.replace(/[^\w-]/g, (c) => `_${c.codePointAt(0)!.toString(16)}`);

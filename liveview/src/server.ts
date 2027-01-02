@@ -15,9 +15,14 @@ const STYLE = `
 body { margin: 0; }
 header { padding: 0.5rem 1rem; border-bottom: 1px solid #8884; }
 h1 { font-size: 1.25rem; margin: 0; }
-.layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1rem; padding: 1rem; }
+.layout { display: grid; grid-template-columns: 20rem minmax(0, 1fr); gap: 1rem; padding: 1rem; }
 .runs ul { list-style: none; padding: 0; margin: 0; }
-.runs li { margin-bottom: 0.25rem; }
+.runs li { margin-bottom: 0.5rem; }
+.runs h3 { font-size: 1rem; margin: 1rem 0 0.25rem; }
+.runs button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.runs time { font-size: 0.85em; opacity: 0.7; white-space: nowrap; }
+.runs .earlier { margin: 0.25rem 0 0 1rem; font-size: 0.9em; }
+main h2 { overflow-wrap: anywhere; }
 button { font: inherit; cursor: pointer; }
 button[aria-current="true"] { font-weight: bold; outline: 2px solid #2563eb; }
 .outcome { display: inline-block; }

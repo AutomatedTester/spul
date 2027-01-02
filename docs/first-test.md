@@ -69,7 +69,7 @@ event 19 (tree): tree.children[4].name is "Count is 2"; the baseline r-1a2c1aeb1
 
 Spul compares the run with the last one that passed, and names the first thing
 that differs. To see each step, run `npx spul view`, open the address it prints,
-and choose the run that the line names.
+and choose the test's name under **Failed**.
 
 ## When the app calls something else
 

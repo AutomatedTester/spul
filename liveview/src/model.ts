@@ -14,6 +14,10 @@ export interface Run {
   outcome: "pass" | "fail" | "tool_error" | "running";
   nondeterminism: string[];
   dep_hash?: string;
+  /** The test the run checked, as the terminal names it. */
+  test?: string;
+  /** Where its app ran; absent means web. */
+  platform?: { name: string; browser?: string };
 }
 
 export interface TimelineEvent {
