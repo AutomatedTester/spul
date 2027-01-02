@@ -44,6 +44,13 @@ impl Code<'_> {
         }
     }
 
+    /// The innermost line of a test file that `stack` names. Of a test of the
+    /// app that is what failed: helpers and page objects only make its calls.
+    pub(crate) fn place_in_test(&self, stack: &str) -> Option<Place> {
+        let mut places = stack.lines().filter_map(|line| self.in_line(line));
+        places.find(|place| is_test(&place.file))
+    }
+
     fn in_line(&self, line: &str) -> Option<Place> {
         let indented = line.starts_with(char::is_whitespace);
         let line = line.trim();
@@ -127,6 +134,13 @@ impl Code<'_> {
                 .filter(|s| !s.is_empty()),
         })
     }
+}
+
+/// Whether `file` is named as tests are: `basket.test.ts`, `basket.e2e.mjs`.
+fn is_test(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let mut parts = name.rsplit('.').skip(1);
+    parts.any(|part| matches!(part, "test" | "spec" | "e2e"))
 }
 
 /// Whether `line`, trimmed, is one of a JavaScript stack.

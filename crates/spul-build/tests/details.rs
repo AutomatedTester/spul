@@ -139,6 +139,35 @@ fn what_a_client_knows_a_test_printed_is_the_test_s_alone() {
     assert_eq!(details(&items[1]).output, None);
 }
 
+/// What a test of the app looks for says nothing of the helper it asked with.
+#[test]
+fn a_test_with_spul_s_client_says_its_own_line_and_not_a_helper_s() {
+    let t = repo(
+        "node --test",
+        &[
+            (
+                "web/help.js",
+                "export const tap = async (spul) => {\n  const e = new Error('no button');\n  if (spul) Object.defineProperty(e, 'spulOutput', { value: '' });\n  throw e;\n};\n",
+            ),
+            (
+                "web/shop.e2e.test.js",
+                "import { test } from 'node:test';\n\
+                 import { tap } from './help.js';\n\
+                 test('a', async () => {\n\
+                 \x20 await tap(true);\n\
+                 });\n\
+                 test('b', async () => { await tap(false); });\n",
+            ),
+        ],
+    );
+    let items = failed(t.path());
+    assert_eq!(
+        details(&items[0]).at,
+        at("web/shop.e2e.test.js", 4, "await tap(true);")
+    );
+    assert_eq!(details(&items[1]).at.unwrap().file, "web/help.js");
+}
+
 #[test]
 fn what_a_file_printed_is_with_the_first_of_its_tests_that_failed() {
     let print = "console.log('the cart', { things: 2 }); console.error('careful');";
