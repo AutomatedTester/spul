@@ -165,9 +165,8 @@ pub enum Verdict {
     Answered(Option<AnsweredBy>),
     /// Nothing declared answers it: the test fails with its name.
     Refused,
-    /// The browser's own request for `/favicon.ico`, which no page asked
-    /// for and nothing declared answers: answered 404, never taped and
-    /// never refused. Firefox makes it; Chrome headless does not.
+    /// The browser's own request for a page's icon, which nothing declared
+    /// answers: answered 404, never taped and never refused.
     BrowserFavicon,
     /// The world could not decide (such as a fixture tie, or a fixture file
     /// that cannot be read): a tool error, never a pass or a fail.
