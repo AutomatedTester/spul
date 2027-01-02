@@ -241,11 +241,12 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# Its Postgres, MySQL, MariaDB and Redis tests start servers of their own.
+# Its Postgres, MySQL, MariaDB, Redis and MongoDB tests start servers of their own.
 [build.targets."cargo:spul-service"]
 env = [
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
   "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
+  "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
 ]
 
 # Its slice tests start services with the Node.js probe, as built, some of
@@ -262,6 +263,7 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
   "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
   "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
 ]
 

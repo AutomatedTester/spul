@@ -196,6 +196,10 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "intent": "press", "key": "Shift+Tab"}),
         ),
         (
+            Method::ActPerform,
+            json!({"session": s, "intent": "upload", "locator": {"role": "button", "name": "Scan card"}, "files": ["cards/front.png", "cards/back.png"]}),
+        ),
+        (
             Method::AppLifecycle,
             json!({"session": s, "event": "push", "payload": {"title": "Paid", "a-b": [1, null], "__proto__": {"x": true}}}),
         ),
@@ -247,6 +251,22 @@ async fn checkout(daemon: &Daemon, s: &str) {
         (
             Method::AssertState,
             json!({"session": s, "locator": {"role": "listitem", "within": {"role": "list", "contains": "Paid \"today\""}}, "expect": {"count": 2}}),
+        ),
+        (
+            Method::ActPerform,
+            json!({"session": s, "intent": "check", "locator": {"role": "checkbox", "name": "Gift"}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "checkbox", "name": "Gift"}, "expect": {"checked": true}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "tab", "name": "Card"}, "expect": {"selected": false}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "link", "name": "Checkout"}, "expect": {"current": true}}),
         ),
         (
             Method::AssertHistory,

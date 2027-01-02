@@ -19,7 +19,7 @@ use spul_timeline::{Query, TimelineReader};
 
 use crate::{
     pipeline::{describe, describe_locator, find, has_state, look_at_tree, visible},
-    ActResult, Actor,
+    tick, ActResult, Actor,
 };
 
 pub(crate) async fn assert_state(
@@ -27,8 +27,7 @@ pub(crate) async fn assert_state(
     params: &AssertStateParams,
 ) -> ActResult<AssertResult> {
     let e = &params.expect;
-    let states = [e.checked, e.selected, e.current];
-    if states.iter().any(Option::is_some) || e.url.is_some() {
+    if e.url.is_some() {
         return Err(ToolError::NotImplemented("this check").into());
     }
     let Some(locator) = &params.locator else {
@@ -151,6 +150,21 @@ fn mismatches(n: &Node, e: &StateExpectation) -> Vec<String> {
                 word(enabled, "enabled", "disabled")
             ));
         }
+    }
+    let current = Ok(has_state(n, "current"));
+    for (want, is, state) in [
+        (e.checked, tick::checked(n), "checked"),
+        (e.selected, tick::selected(n), "selected"),
+        (e.current, current, "current"),
+    ] {
+        let Some(want) = want else { continue };
+        let not = |b: bool| if b { "" } else { "not " };
+        let found = match is {
+            Ok(is) if is == want => continue,
+            Ok(is) => format!("it is {}{state}", not(is)),
+            Err(why) => why,
+        };
+        out.push(format!("expected {}{state}, but {found}", not(want)));
     }
     if let Some(want) = &e.value {
         let found = n.value.as_deref().unwrap_or_default();
@@ -459,6 +473,7 @@ mod tests {
             },
             soon: None,
             beside: None,
+            repository: None,
         }
     }
 
@@ -600,6 +615,72 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::Ambiguous);
         assert_eq!(err.data.candidates.len(), 2);
+    }
+
+    /// The words of the failed check, or none if it passes.
+    async fn state(role: &str, states: &[&str], expect: StateExpectation) -> Option<String> {
+        let mut it = node("n", role, "It", (0.0, 0.0, 10.0, 10.0));
+        it.states = states.iter().map(|s| (*s).to_owned()).collect();
+        let p = FakePage::new(page(vec![it]));
+        let params = self::expect(by_role_name(role, "It"), expect);
+        let r = check(&p, params).await.unwrap();
+        (r.outcome == Outcome::Fail).then_some(r.detail)
+    }
+
+    #[tokio::test]
+    async fn a_box_is_ticked_or_not_or_neither() {
+        let checked = |want| StateExpectation {
+            checked: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("checkbox", &["checked"], checked(true)).await, None);
+        assert_eq!(state("radio", &[], checked(false)).await, None);
+        for (role, states, want, says) in [
+            (
+                "checkbox",
+                &[][..],
+                true,
+                "expected checked, but it is not checked",
+            ),
+            (
+                "switch",
+                &["checked"],
+                false,
+                "expected not checked, but it is checked",
+            ),
+            ("checkbox", &["mixed"], true, "partly checked"),
+            ("checkbox", &["mixed"], false, "partly checked"),
+            ("heading", &[], false, "a heading is never checked"),
+        ] {
+            let found = state(role, states, checked(want)).await.expect(says);
+            assert!(found.contains(says), "{says} in {found}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_element_is_selected_or_current_or_not() {
+        let selected = |want| StateExpectation {
+            selected: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("tab", &["selected"], selected(true)).await, None);
+        assert_eq!(state("option", &[], selected(false)).await, None);
+        let found = state("tab", &[], selected(true)).await.unwrap();
+        assert!(found.contains("but it is not selected"), "{found}");
+        let found = state("checkbox", &[], selected(false)).await.unwrap();
+        assert!(found.contains("a checkbox is never selected"), "{found}");
+
+        let current = |want| StateExpectation {
+            current: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("link", &["current"], current(true)).await, None);
+        assert_eq!(state("link", &[], current(false)).await, None);
+        let found = state("link", &["current"], current(false)).await.unwrap();
+        assert!(
+            found.contains("expected not current, but it is current"),
+            "{found}"
+        );
     }
 
     /// A basket of three, one of them hidden, and one with no area.

@@ -36,6 +36,7 @@
 //   compositor's own animations also run on real time and are not reported.
 
 import { clockLink, probeGlobal, type NativeTimers, taskQueue } from "./probe.ts";
+import { holdRefresh, type RefreshWindow } from "./refresh.ts";
 
 /** What the daemon writes into the preload function: `ProbeClockConfig`. */
 export interface ClockConfig {
@@ -611,6 +612,7 @@ export function installClockOn(
 
   installRandom(win, seededRandom(config.seed));
   installEscapes(win, send);
+  holdRefresh(win as RefreshWindow, (cb, ms) => clock.setTimer(cb, ms, false), realNow);
 
   const probe = probeGlobal(win);
   probe.handlers["clock.advance"] = (command) => clock.advance(Number((command as { to_ms?: unknown }).to_ms));

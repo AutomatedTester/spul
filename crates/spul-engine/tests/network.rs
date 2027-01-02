@@ -686,7 +686,12 @@ fn sender(requests: &str) -> String {
 /// `taped`: each a method, a path, the request's body and its media type.
 /// Each answer is its entry's index. `tapes` is the `[world]`'s.
 fn sending(requests: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
-    let page = page_fixture("page", "http://app.test/", &sender(requests));
+    with_tape(&sender(requests), tapes, taped)
+}
+
+/// A page whose test `sends` has a tape of these requests.
+fn with_tape(html: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
+    let page = page_fixture("page", "http://app.test/", html);
     let dir = repo(&format!("{tapes}\n{page}"));
     let entries = taped.iter().enumerate();
     let entries: Vec<_> = entries
@@ -1410,7 +1415,8 @@ Promise.all(asks).then(() => {
 /// A script can wait for what the gate answers only after it: a module for its
 /// imports, one in the page's text for the style sheet before it. Others never
 /// run, are asked for twice or come from a preload. If Spul waited in vain for
-/// one kind, that would take some seconds.
+/// one kind, each time would take the gate's `RESPONSE_GRACE`, a second. Most
+/// have to be quicker, as a busy machine can hold up any one of them.
 #[tokio::test]
 async fn no_kind_of_script_holds_up_the_answers_after_it() {
     let Some(options) = browser() else { return };
@@ -1456,12 +1462,13 @@ const kinds = {
 addEventListener('load', async () => {
   const slow = [];
   for (const [kind, run] of Object.entries(kinds)) {
-    const from = performance.now();
+    const took = [];
     for (let i = 1; i <= 5; i++) {
+      const from = performance.now();
       await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+      took.push(performance.now() - from);
     }
-    const took = performance.now() - from;
-    if (took > 2000) slow.push(`${kind} took ${took} ms`);
+    if (took.toSorted((a, b) => a - b)[2] > 900) slow.push(`${kind} took ${took.join(', ')} ms`);
   }
   document.getElementById('out').textContent = slow.join(', ') || 'Quick';
 });
@@ -1528,4 +1535,60 @@ async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
     let urls: Vec<_> = urls.iter().filter_map(|e| e["url"].as_str()).collect();
     let data = "http://replayed.test:8123/api/data?token=spul:redacted";
     assert!(urls.contains(&data), "{urls:?}");
+}
+
+/// Chrome asks for a page's icon some time after the page has loaded, so one
+/// run would have the request and the next not. What the page's own code
+/// fetches from there is recorded.
+#[tokio::test]
+async fn the_icon_that_a_page_names_is_the_browsers_to_ask_for() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg>\
+        <button onclick=\"fetch('/icon.svg').catch(() => {})\">Load</button>";
+    let icon = "[world.fixtures.icon]\nmatch = { url = \"http://app.test/icon.svg\" }\n\
+                response = { headers = { content-type = \"image/svg+xml\" }, body = \"<svg/>\" }\n";
+    // Nothing answers the second one's, which is no failure of the app.
+    for (more, taps) in [(icon, 1), ("", 0)] {
+        let dir = repo(&(page_fixture("page", "http://app.test/", html) + more));
+        let c = Client::new(dir.path(), options.clone(), false);
+        for waits in [0, 1] {
+            let (s, run) = c.open("@x/app::icon", "http://app.test/").await;
+            // Nothing says when the browser has asked.
+            tokio::time::sleep(Duration::from_secs(waits)).await;
+            for _ in 0..taps {
+                let tap = json!({
+                    "session": s, "intent": "tap",
+                    "locator": {"role": "button", "name": "Load"},
+                });
+                c.ok(Method::ActPerform, tap).await;
+            }
+            c.ok(Method::SessionEnd, json!({"session": s})).await;
+            let network = c.network(&run).await;
+            let asked = network.iter().filter(|e| {
+                e["phase"] == "request" && e["url"].as_str().unwrap().ends_with("/icon.svg")
+            });
+            assert_eq!(asked.count(), taps, "after {waits} s: {network:?}");
+            assert_eq!(c.outcome(&run), RunOutcome::Pass);
+        }
+    }
+}
+
+/// A tape has one answer for each time the page asked.
+#[tokio::test]
+async fn the_browsers_request_for_an_icon_leaves_the_tape_to_the_page() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg><p id=out></p><button onclick=\"\
+        fetch('/icon.svg').then((r) => r.text()).then((text) => out.textContent = 'Got ' + text)\
+        \">Load</button>";
+    let dir = with_tape(html, "", &[("GET", "/icon.svg", "", "")]);
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    // Nothing says when the browser has asked.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let load =
+        json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+    c.ok(Method::ActPerform, load).await;
+    assert_eq!(c.says(&s, "Got 0").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
 }

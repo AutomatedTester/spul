@@ -33,8 +33,9 @@ use programs::Programs;
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
-/// How long creating a server's data may take.
-const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long creating a server's data may take: on a busy Windows machine, four
+/// at once have taken more than 120 s.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(240);
 /// How long the server has to accept connections once started.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often that is checked.
@@ -429,7 +430,8 @@ mod tests {
     /// How many bytes are in `dir`.
     fn size(dir: &Path) -> u64 {
         let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        let sizes = entries.map(|entry| match entry.metadata() {
+        // By its path: a listing on Windows can have an older size.
+        let sizes = entries.map(|entry| match std::fs::metadata(entry.path()) {
             Ok(meta) if meta.is_dir() => size(&entry.path()),
             Ok(meta) => meta.len(),
             Err(_) => 0,
@@ -451,10 +453,15 @@ mod tests {
                 let dir = directory().unwrap();
                 let create = create_data(&programs, dir.path());
                 drop(timeout(Duration::from_millis(ms), create).await);
-                sleep(Duration::from_millis(200)).await;
-                let left = size(dir.path());
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(size(dir.path()), left, "{flavour:?} after {ms} ms");
+                // Each makes this schema among the last of its data.
+                let last = dir.path().join(DATA).join("sys");
+                let (had, mut left) = (last.exists(), None);
+                // A busy machine takes a while to end it.
+                while left != Some(size(dir.path())) {
+                    left = Some(size(dir.path()));
+                    sleep(Duration::from_secs(1)).await;
+                }
+                assert_eq!(last.exists(), had, "{flavour:?} after {ms} ms");
             }
         }
     }

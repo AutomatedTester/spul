@@ -54,7 +54,7 @@ whether it carries a probe and the workers that run beside it.
 | `workers` | none | Processes of the service that run beside `start`, such as a job runner (below). |
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
-| `env` | none | Extra environment variables. |
+| `env` | none | Extra environment variables. A value can hold the address of a service or a database ([below](#the-names-an-app-has-for-an-address)). |
 | `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI`, by its engine, unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
@@ -112,8 +112,8 @@ follows a job from the process that queues it to the one that runs it is in
 ### Databases
 
 A database (`Database`) is a Postgres, a MySQL or MariaDB
-([below](#mysql-and-mariadb)), a Redis ([below](#redis)) or a MongoDB one
-([below](#mongodb)). A Postgres, a MySQL or a MariaDB database is built in one
+([below](#mysql-and-mariadb)), a SQLite ([below](#sqlite)), a Redis
+([below](#redis)) or a MongoDB one ([below](#mongodb)). A Postgres, a MySQL or a MariaDB database is built in one
 of two ways.
 `migrations` is a directory whose files Spul applies in name order. `migrate`
 (`Migrate`) is the project's own command, for a framework that keeps its
@@ -130,7 +130,8 @@ env = { RAILS_ENV = "production" }
 inputs = ["examples/shop-rails/db"]
 ```
 
-The command runs without a shell in `dir`, with `env` and with
+The command runs without a shell in `dir`, with `env`
+(which can take [parts of the URL](#the-names-an-app-has-for-an-address)) and with
 `DATABASE_URL`, or the database's `variable`, naming an empty database. It runs before any service starts,
 with no probe and on real time. If it exits with anything but 0, the session
 fails to start with a tool error that shows the end of its output. `inputs`
@@ -346,6 +347,53 @@ inputs = ["migrations"]
   MariaDB 10.11 or later. If there is none, the session fails to start with a
   tool error that says so. Neither server runs as root.
 
+#### SQLite
+
+A SQLite database is a file, and no server runs for it:
+
+```toml
+[databases.shop]
+engine = "sqlite"
+url = "file:{path}"
+
+[databases.shop.migrate]
+command = ["npx", "prisma", "migrate", "deploy"]
+inputs = ["prisma"]
+```
+
+- **The file.** Each session has a directory of its own with a copy of the
+  file as it was built, `shop.sqlite3` here, and those of `also` beside it, as
+  `shop_cache.sqlite3`. The directory goes when the session ends. A service
+  that opens a file of its own choice, and not the one it is given, keeps what
+  it wrote there from one test to the next.
+- **The variable.** It is `DATABASE_URL`, or `variable`. It holds
+  `sqlite:///{path}`, where `{path}` is the file's absolute path, with `/`
+  between its parts on Windows too: `sqlite:////tmp/a/shop.sqlite3`, which
+  SQLAlchemy, Rails and the usual Django settings read. `url` gives another
+  form, for the variables of `also` too: `file:{path}` for Prisma and libSQL,
+  `{path}` for an app that opens a file by its path. The path is written as it
+  is, with nothing escaped. The rules about variables are those for Redis.
+- **How it is built.** By `migrations` or `migrate`, as for Postgres, or by
+  neither: then there is no file until the service makes it. `migrate` gets
+  the variable too, and the file it names is not there yet. A command that
+  leaves no file there is a tool error, since it wrote to another. Spul applies
+  the files of `migrations` with the SQLite it carries, each in one
+  transaction unless the file begins one itself. There is no `seed`.
+- **Its log.** What a command left in a write-ahead log (`-wal`) is in the
+  file before it is copied. The file keeps its journal mode.
+- **A snapshot** holds a copy of each file. A restore or a reset puts it back
+  through SQLite, so the services' connections stay open and the variable does
+  not change.
+- What the probe records of it is in [`probe.md`](probe.md), "SQLite".
+
+**Its clock is the session's.** SQLite runs inside the service, so the probe
+gives it the time, in each connection that a library it knows opens. In a
+session whose clock is virtual, `date()`, `time()`, `datetime()`,
+`julianday()`, `unixepoch()`, `strftime()` and `timediff()` of `'now'`, and
+`CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`, give the session's time
+wherever they are: in a query, a column's default, a trigger or a view. While
+a database is built they give the machine's.
+
 ### What Spul sets in a service
 
 Spul starts each service in the slice with its `env` and these variables,
@@ -356,7 +404,7 @@ database of the service sets them too:
 | Variable | Value |
 | --- | --- |
 | `PORT` | The service's `port`. |
-| `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI` | The URL of each database it names, in that database's `variable` where it has one, and each variable of its `also`. |
+| `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI` | The URL of each database it names, or the form its `url` gives, in that database's `variable` where it has one, and each variable of its `also`. |
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |
 | `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT` and `RUBYLIB` | For a service with a probe: the existing value with the probe added, so it loads before the application. |
@@ -368,6 +416,42 @@ database of the service sets them too:
 A service reaches another through `SPUL_SERVICE_<NAME>_URL` and nothing
 else, so every call between services passes through the world, whatever
 language either is written in.
+
+### The names an app has for an address
+
+An app that is older than its Spul tests has variables of its own for where
+its database and its other services are, and often one for each part. A value
+in `env` takes them from Spul:
+
+```toml
+[services.shop.env]
+DB_HOST = "${databases.shop.host}"
+DB_PORT = "${databases.shop.port}"
+DB_USERNAME = "${databases.shop.user}"
+DB_DATABASE = "${databases.shop.name}"
+PRICING_API = "${services.pricing.url}/v1"
+```
+
+| Reference | What it gives |
+| --- | --- |
+| `${services.<name>.url}` | The value of `SPUL_SERVICE_<NAME>_URL`: where the world passes a request on to that service. |
+| `${services.<name>.host}`, `.port` | The parts of that URL. |
+| `${databases.<name>.url}` | The URL of a database that the service names in `database`. |
+| `${databases.<name>.host}`, `.port`, `.user`, `.password`, `.name` | The parts of that URL, with no percent-encoding left. `.name` is the database's name on its server. |
+
+A value can hold any number of them, with other text around each. They work in
+a service's `env`, for its `start` and its `workers`, and in the `env` of a
+database's `migrate`, where the only one is that database itself. Spul sets
+its own variables as well, whether or not `env` takes a value from them.
+
+A reference to what is not there is a tool error before any service starts: a
+service that `[services]` does not have or that is the service itself, a
+database the service does not name, or another word at the end. So is a part
+that the URL lacks, such as `.password`: no server of SQL that Spul runs asks
+for one, so write any value there for an app that insists on it.
+
+Only text that starts with `${services.` or `${databases.` is a reference. Any
+other `${...}` reaches the app as it is written.
 
 ### Requests to the outside
 

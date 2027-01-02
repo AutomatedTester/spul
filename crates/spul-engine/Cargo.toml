@@ -26,6 +26,7 @@ toml = "1"
 tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
 
 [dev-dependencies]
+base64 = "0.22"
 spul-mcp.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -77,7 +77,7 @@
       "not": { "anyOf": [{ "enum": ["PORT", "DATABASE_URL", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT", "RUBYLIB", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", "OTEL_SDK_DISABLED", "OTEL_BSP_SCHEDULE_DELAY", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"] }, { "pattern": "^SPUL_" }] }
     },
     "Env": {
-      "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, RUBYOPT, RUBYLIB, every SPUL_ name, the variables that name a proxy or the certificates to trust, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here.",
+      "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, RUBYOPT, RUBYLIB, every SPUL_ name, the variables that name a proxy or the certificates to trust, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here. In a value, ${services.<name>.url}, .host or .port, and ${databases.<name>.url}, .host, .port, .user, .password or .name, are where Spul runs that service or database.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/EnvName" },
       "additionalProperties": { "type": "string" }
@@ -134,17 +134,17 @@
       "additionalProperties": false
     },
     "Database": {
-      "description": "A database Spul runs for the services that name it. For postgres, mysql and mariadb, exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md). A redis database starts empty, so it has none of these. A mongodb database has migrate or starts empty; it has no migrations, also or seed.",
+      "description": "A database Spul runs for the services that name it. For postgres, mysql and mariadb, exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md). A redis database starts empty, so it has none of these. A mongodb database has migrate or starts empty; it has no migrations, also or seed. A sqlite database is a file, which Spul gives each session a copy of. It is built by one of migrations and migrate or starts with no file, and has no seed.",
       "type": "object",
       "required": ["engine"],
       "properties": {
-        "engine": { "enum": ["postgres", "redis", "mongodb", "mysql", "mariadb"] },
+        "engine": { "enum": ["postgres", "redis", "mongodb", "mysql", "mariadb", "sqlite"] },
         "variable": {
-          "description": "The variable that carries its URL to the services that name it and to migrate. Defaults to DATABASE_URL for postgres, mysql and mariadb, REDIS_URL for redis and MONGODB_URI for mongodb.",
+          "description": "The variable that carries its URL to the services that name it and to migrate. Defaults to DATABASE_URL for postgres, mysql, mariadb and sqlite, REDIS_URL for redis and MONGODB_URI for mongodb.",
           "$ref": "#/$defs/EnvName"
         },
         "url": {
-          "description": "The form of what the variable carries, and those of also, for a library that does not take the usual URL. For mysql and mariadb: text with {host}, {port}, {user} and {database} where those go, of which it needs {port} and {database}; mysql://{user}@{host}:{port}/{database} when absent. No other engine has it.",
+          "description": "The form of what the variable carries, and those of also, for a library that does not take the usual URL. For mysql and mariadb: text with {host}, {port}, {user} and {database} where those go, of which it needs {port} and {database}; mysql://{user}@{host}:{port}/{database} when absent. For sqlite: text with {path} where the absolute path of the database's file goes, with / between its parts on Windows too; sqlite:///{path} when absent. No other engine has it.",
           "type": "string",
           "minLength": 1
         },
@@ -187,6 +187,13 @@
                 ]
               }
             }
+          }
+        },
+        {
+          "if": { "properties": { "engine": { "const": "sqlite" } } },
+          "then": {
+            "not": { "required": ["migrations", "migrate"] },
+            "properties": { "url": { "pattern": "^[^{}]*\\{path\\}[^{}]*$" }, "seed": false }
           }
         }
       ],

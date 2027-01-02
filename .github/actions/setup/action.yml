@@ -138,6 +138,20 @@ runs:
     - name: Install MySQL's client library
       shell: bash
       run: sudo apt-get install -y -qq --no-install-recommends libmysqlclient-dev pkg-config
+    # The program alone, from MongoDB itself: Ubuntu has no package of it.
+    - name: Install MongoDB
+      shell: bash
+      env:
+        ARCHIVE: mongodb-linux-x86_64-ubuntu2404-8.0.40
+        SHA256: edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa
+      run: |
+        archive="$RUNNER_TEMP/$ARCHIVE.tgz"
+        curl -fsSL --retry 5 -o "$archive" "https://fastdl.mongodb.org/linux/$ARCHIVE.tgz"
+        echo "$SHA256  $archive" | sha256sum --check
+        tar -xzf "$archive" -C "$RUNNER_TEMP" "$ARCHIVE/bin/mongod"
+        rm "$archive"
+        echo "SPUL_MONGOD=$RUNNER_TEMP/$ARCHIVE/bin/mongod" >> "$GITHUB_ENV"
+        "$RUNNER_TEMP/$ARCHIVE/bin/mongod" --version
     # The runner has MySQL, which MariaDB's package would take the place of. So
     # its programs are unpacked beside it, with the one library they lack.
     - name: Install MariaDB
@@ -164,6 +178,7 @@ runs:
           # Redis was installed above. Windows has no build of it, so there
           # these tests are skipped.
           echo "SPUL_REQUIRE_REDIS=1"
+          echo "SPUL_REQUIRE_MONGODB=1"
           # The runner has MySQL, and MariaDB was unpacked above.
           echo "SPUL_REQUIRE_MYSQL=1"
           echo "SPUL_MARIADB_BIN=$RUNNER_TEMP/mariadb/usr/sbin"

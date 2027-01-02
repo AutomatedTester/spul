@@ -10,17 +10,28 @@
 //! | `network.fetchError` | network | `{phase: "error", request, redirect_count, method, url, error}` |
 //! | `log.entryAdded` | log | `{level, text, source}`, plus `method` for console entries |
 //!
+//! A recorder that is told where a tab saves its downloads
+//! ([`Recorder::saving`]) also records each on the log stream, once the
+//! browser has the file: `{level: "info", source: "download", text, bytes,
+//! file}`, with the file's name as `text` and `file` the blob that holds it.
+//! It takes the file off the disk. One that failed is `{level: "warn", source:
+//! "download", text, error}`.
+//!
 //! A redirect keeps the request id and raises `redirect_count`. `source` is
 //! the BiDi log entry type, usually `console` or `javascript`.
 //!
-//! The browser's own request for `/favicon.ico`, which no page asked for, is
-//! left out: Firefox makes it in its own time, so it would come at another
-//! place in each run of the same test, or not at all.
+//! The browser's own request for a page's icon ([`is_browser_favicon`]) is
+//! left out: it makes it in its own time, so it would come at another place in
+//! each run of the same test, or not at all.
 //!
 //! Frames are `{blob, media_type: "image/png"}` on the frame stream. Every
 //! event carries the cause set with [`Recorder::set_cause`], if any.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde_json::{json, Value};
 use spul_protocol::{
@@ -30,7 +41,10 @@ use spul_protocol::{
 use spul_timeline::TimelineWriter;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::bidi::{is_browser_favicon, BidiClient, BidiEvent};
+use crate::{
+    bidi::{is_browser_favicon, BidiClient, BidiEvent},
+    leaving::{download_of, DOWNLOAD_BEGAN, DOWNLOAD_ENDED},
+};
 
 /// The BiDi events a recorder needs. Subscribe to them with
 /// [`subscribe`] after handing the event stream to [`Recorder::start`].
@@ -55,6 +69,10 @@ pub async fn subscribe(bidi: &BidiClient, context: &str) -> ToolResult<Value> {
     Ok(bidi.command("session.subscribe", events).await?)
 }
 
+/// Why a file is not recorded that the browser saved in the place of another,
+/// as Chrome does with those of one name that a page downloads at once.
+pub const NAME_SHARED: &str = "another file of this name was saved in its place";
+
 /// What the caller asks the recorder's task to do. Each one is handled
 /// only after every event already received, so it lands in order.
 enum Op {
@@ -74,6 +92,10 @@ struct Task {
     cause: Option<String>,
     failure: Option<ToolError>,
     leaves_out: fn(&Value) -> bool,
+    /// Where the downloads to record are saved.
+    downloads: Option<PathBuf>,
+    /// The name of each that began, and whether another had it meanwhile.
+    names: HashMap<String, (String, bool)>,
 }
 
 impl Task {
@@ -88,7 +110,12 @@ impl Task {
     }
 
     fn record(&mut self, event: &BidiEvent) {
-        let Some((stream, body)) = to_timeline(event) else {
+        let recorded = match self.download(event) {
+            Ok(None) => to_timeline(event),
+            Ok(saved) => saved.map(|body| (Stream::Log, body)),
+            Err(e) => return self.fail(e),
+        };
+        let Some((stream, body)) = recorded else {
             return;
         };
         if (self.leaves_out)(&body) {
@@ -97,6 +124,66 @@ impl Task {
         if let Err(e) = self.writer.append(stream, self.cause.as_deref(), body) {
             self.fail(e);
         }
+    }
+
+    /// What to record of a download that ended.
+    fn download(&mut self, event: &BidiEvent) -> ToolResult<Option<Value>> {
+        let Some(downloads) = &self.downloads else {
+            return Ok(None);
+        };
+        let p = &event.params;
+        if event.method == DOWNLOAD_BEGAN {
+            let name = p["suggestedFilename"].as_str().unwrap_or("download");
+            let mut shared = false;
+            for (other, theirs) in self.names.values_mut() {
+                // Some systems tell no case apart.
+                if other.to_lowercase() == name.to_lowercase() {
+                    (*theirs, shared) = (true, true);
+                }
+            }
+            let began = (name.to_owned(), shared);
+            self.names.insert(download_of(event).to_owned(), began);
+            return Ok(None);
+        }
+        if event.method != DOWNLOAD_ENDED {
+            return Ok(None);
+        }
+        let (name, shared) = match self.names.remove(download_of(event)) {
+            Some(began) => began,
+            None => ("download".to_owned(), false),
+        };
+        let failed = |name: &str, why: &Value| json!({"level": "warn", "source": "download", "text": name, "error": why});
+        if p["status"] != "complete" {
+            return Ok(Some(failed(&name, &p["status"])));
+        }
+        // An older Firefox leaves out where it is.
+        let path = match p["filepath"].as_str() {
+            Some(path) => PathBuf::from(path),
+            None => downloads.join(&name),
+        };
+        if path.parent() != Some(downloads) {
+            return Ok(None);
+        }
+        let read = |e| ToolError::Internal(format!("cannot read the download {name:?}: {e}"));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) if !shared => bytes,
+            // It was in the place of one that has been read since.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(read(e)),
+            _ => {
+                let _ = std::fs::remove_file(&path);
+                return Ok(Some(failed(&name, &json!(NAME_SHARED))));
+            }
+        };
+        // The next of this name keeps it, as nothing is in its way.
+        let _ = std::fs::remove_file(&path);
+        let file = self.writer.put_blob(&bytes)?;
+        Ok(Some(json!({
+            "level": "info",
+            "source": "download",
+            "text": name,
+            "bytes": bytes.len(),
+            "file": file.0,
+        })))
     }
 
     /// Records every event already received.
@@ -179,6 +266,24 @@ impl Recorder {
     /// Starts recording from `events`. Take the receiver before asking the
     /// remote end to send events, so none are missed.
     pub fn start(events: broadcast::Receiver<BidiEvent>, writer: Arc<dyn TimelineWriter>) -> Self {
+        Self::start_with(events, writer, None)
+    }
+
+    /// The same, and keeps the files saved in `downloads`, which is
+    /// [`Tab::downloads`](crate::browser::Tab::downloads).
+    pub fn saving(
+        events: broadcast::Receiver<BidiEvent>,
+        writer: Arc<dyn TimelineWriter>,
+        downloads: &Path,
+    ) -> Self {
+        Self::start_with(events, writer, Some(downloads.to_owned()))
+    }
+
+    fn start_with(
+        events: broadcast::Receiver<BidiEvent>,
+        writer: Arc<dyn TimelineWriter>,
+        downloads: Option<PathBuf>,
+    ) -> Self {
         let (ops, queue) = mpsc::unbounded_channel();
         let task = Task {
             writer,
@@ -186,6 +291,8 @@ impl Recorder {
             cause: None,
             failure: None,
             leaves_out: |_| false,
+            downloads,
+            names: HashMap::new(),
         };
         tokio::spawn(task.run(queue));
         Self { ops }

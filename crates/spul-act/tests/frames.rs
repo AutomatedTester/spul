@@ -833,3 +833,67 @@ async fn a_date_in_a_frame_of_another_site_is_typed_as_its_value() {
     assert_eq!(wrong.await.unwrap_err().data.kind, ErrorKind::InvalidParams);
     app.close().await;
 }
+
+/// The frame reads the file as it hears of it, which the page around the
+/// frame has to wait for.
+#[tokio::test]
+async fn a_file_is_picked_in_a_frame_of_another_site() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/photo'></iframe>";
+    let photo = "<!doctype html><button onclick='file.click()'>Add photo</button>\
+        <input id=file type=file hidden><p id=log></p>\
+        <script>file.onchange = async (e) => {\
+          const [photo] = file.files;\
+          for (let i = 0; i < 50; i++) await photo.text();\
+          log.textContent = `${photo.name} ${photo.size} ${e.isTrusted}`; }</script>";
+    let Some(app) = App::open(&[("page", page), ("photo", photo)]).await else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    actor.repository = Some(root);
+    within(actor.perform(&ActPerformParams {
+        intent: Intent::Upload,
+        files: Some(vec!["Cargo.toml".into()]),
+        locator: Some(locator("button", "Add photo")),
+        ..ActPerformParams::default()
+    }))
+    .await
+    .unwrap();
+    let size = std::fs::metadata(root.join("Cargo.toml")).unwrap().len();
+    app.says(&format!("Cargo.toml {size} true")).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_a_frame_does_on_a_hover_is_waited_for() {
+    let hovered = "<!doctype html><button onmouseover=\"setTimeout(async () => {\
+        tip.textContent = await (await fetch('/slow-tip')).text() }, 20)\">Help</button><p id=tip></p>";
+    for src in ["SITE/hovered", "/hovered"] {
+        let page = format!("<!doctype html><h1>Shop</h1><iframe src='{src}'></iframe>");
+        let pages = [
+            ("page", page.as_str()),
+            ("hovered", hovered),
+            ("slow-tip", "Ask us"),
+        ];
+        let Some(app) = App::open(&pages).await else {
+            return;
+        };
+        app.act(Intent::Hover, "button", "Help", None).await;
+        app.says("Ask us").await;
+        app.close().await;
+    }
+}
+
+/// Its probe can look at nothing later, such as what it has pending.
+#[tokio::test]
+async fn a_hover_in_a_frame_without_scripts_settles() {
+    let page = "<!doctype html><h1>Shop</h1>\
+        <iframe sandbox srcdoc='<style>a:hover{color:red}</style><a href=x>Offer</a>'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    app.act(Intent::Hover, "link", "Offer", None).await;
+    app.close().await;
+}
