@@ -193,7 +193,7 @@ async fn the_sessions_of_a_failed_test_did_not_pass() {
         let all = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         e.test("r-1", all).await.unwrap();
         let outcome = |id: &str| e.run_info(id).unwrap().outcome;
@@ -232,7 +232,7 @@ async fn a_pass_is_kept_where_the_failure_was_another_runs() {
         let all = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         let reported = e.test("r-1", all).await.unwrap();
         // The failure is explained by the run that went wrong.
