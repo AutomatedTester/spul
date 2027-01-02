@@ -32,6 +32,24 @@ pub(crate) fn stamp(m: &std::fs::Metadata) -> String {
     format!("{} {written:?} {changed:?}", m.len())
 }
 
+/// How many bytes of memory are free, where the system says: Linux does, and
+/// macOS has no such files. A container can have less than its machine.
+pub(crate) fn free_memory() -> Option<u64> {
+    let read = |path: &str| std::fs::read_to_string(path).ok();
+    let memory = read("/proc/meminfo")?;
+    let free = memory
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let free: u64 = free.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    let most = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ];
+    // "max" where there is no limit.
+    let most = most.iter().find_map(|p| read(p)?.trim().parse().ok());
+    Some((free * 1024).min(most.unwrap_or(u64::MAX)))
+}
+
 /// Opens `path`, and waits until no other process holds its lock, to hold it.
 pub(crate) fn open_alone(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     use rustix::fs::{flock, FlockOperation};

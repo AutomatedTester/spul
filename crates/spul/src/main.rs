@@ -25,8 +25,8 @@ mod watch;
 mod window;
 
 use std::{
-    collections::BTreeSet, io::Write as _, net::SocketAddr, path::Path, process::ExitCode,
-    sync::Arc,
+    collections::BTreeSet, io::Write as _, net::SocketAddr, num::NonZeroU32, path::Path,
+    process::ExitCode, sync::Arc,
 };
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -136,6 +136,11 @@ enum Command {
         /// separate several, and `!` before one leaves its targets out.
         #[arg(long)]
         filter: Option<String>,
+        /// How many test files run at once, in place of the count in the
+        /// project's own test script. Without either, half as many as the
+        /// machine has cores. With --headed, 1.
+        #[arg(long, value_name = "N")]
+        workers: Option<NonZeroU32>,
         #[command(flatten)]
         window: window::Window,
         #[command(flatten)]
@@ -148,6 +153,9 @@ enum Command {
         /// out, such as `!cargo:`, also runs the checks of no one target.
         #[arg(long)]
         filter: Option<String>,
+        /// How many test files run at once. Read as `spul test --workers`.
+        #[arg(long, value_name = "N")]
+        workers: Option<NonZeroU32>,
         #[command(flatten)]
         daemon: DaemonArg,
     },
@@ -776,6 +784,7 @@ async fn main() -> ExitCode {
             last_failed,
             affected,
             filter,
+            workers,
             window,
             daemon,
         } => {
@@ -812,17 +821,30 @@ async fn main() -> ExitCode {
             if let Some(f) = filter {
                 params["filter"] = json!(f);
             }
+            // A person watches one window at a time, and only that one has
+            // the focus.
+            let one = window.headed.then_some(NonZeroU32::MIN);
+            if let Some(workers) = workers.or(one) {
+                params["workers"] = json!(workers);
+            }
             client_run_in(daemon, window, |mut c| async move {
                 run(&mut c, "test", Method::TestRun, params).await
             })
             .await
         }
-        Command::Ci { filter, daemon } => {
+        Command::Ci {
+            filter,
+            workers,
+            daemon,
+        } => {
             let mut build = json!({});
             let mut params = json!({"selection": "all"});
             if let Some(f) = filter {
                 build["filter"] = json!(f);
                 params["filter"] = json!(f);
+            }
+            if let Some(workers) = workers {
+                params["workers"] = json!(workers);
             }
             client_run(daemon, |mut c| async move {
                 let built = run(&mut c, "build", Method::BuildRun, build).await?;

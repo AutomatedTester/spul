@@ -29,6 +29,9 @@ use spul_protocol::{
 /// added too. A name is a regular expression for all the names of a test's
 /// suites and its own.
 ///
+/// Where it says how many files run at once, in `WORKERS`, that takes the
+/// place of what the script says of it.
+///
 /// A run started by another's tests is one of their fixtures, whose failures
 /// can be what they want.
 pub(crate) const ASK: &str = r#"import { randomUUID } from "node:crypto";
@@ -39,9 +42,36 @@ import { pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
 const DIR = __DIR__;
 const PICK = __PICK__;
+const WORKERS = __WORKERS__;
 
 const file = () => join(DIR, `${process.pid}-${randomUUID()}.json`);
 const has = (args, ...flags) => args.some((a) => flags.some((f) => a === f || a.startsWith(`${f}=`) || a.startsWith(`${f}.`)));
+
+// Commands of Vitest's that run no tests.
+const NO_TESTS = ["bench", "init", "list"];
+
+// Takes the flags out that are in `valued`, each with its value, or `bare`.
+const drop = (args, valued, bare) => {
+  for (let i = args.length - 1; i >= 0; i--) {
+    const [flag, value] = args[i].split(/=(.*)/s);
+    if (valued.includes(flag)) args.splice(i, value === undefined ? 2 : 1);
+    else if (bare.includes(flag)) args.splice(i, 1);
+  }
+};
+
+const vitestWorkers = (args, program) => {
+  if (NO_TESTS.includes(args.find((a) => !a.startsWith("-")))) return [];
+  drop(args, ["--maxWorkers", "--max-workers", "--minWorkers", "--min-workers"], ["--fileParallelism", "--file-parallelism", "--no-fileParallelism", "--no-file-parallelism"]);
+  const { version } = JSON.parse(readFileSync(join(dirname(program), "package.json"), "utf8"));
+  // Without it, the fewest the project has can be more.
+  const fewest = parseInt(version) < 4 ? ["--minWorkers=1"] : [];
+  return [`--maxWorkers=${WORKERS}`, ...fewest, "--fileParallelism"];
+};
+
+const jestWorkers = (args) => {
+  drop(args, ["--maxWorkers", "-w"], ["--runInBand", "-i"]);
+  return [`--maxWorkers=${WORKERS}`];
+};
 
 // The names of the reporters the project has, or null when they cannot be
 // given as flags.
@@ -75,7 +105,7 @@ const reporters = async (args, program) => {
 
 const vitest = async (args, program) => {
   const command = args.find((a) => !a.startsWith("-"));
-  if (["bench", "init", "list"].includes(command) || has(args, "--outputFile", "--output-file")) return [];
+  if (NO_TESTS.includes(command) || has(args, "--outputFile", "--output-file")) return [];
   const own = await reporters(args, program);
   if (!own) return [];
   const flags = has(args, "--reporter") ? [] : own.map((name) => `--reporter=${name}`);
@@ -142,8 +172,8 @@ const angular = (args) => {
 };
 
 const RUNNERS = [
-  [/[\\/]vitest[\\/]vitest\.mjs$/, vitest],
-  [/[\\/]jest(-cli)?[\\/]bin[\\/]jest\.js$/, jest],
+  [/[\\/]vitest[\\/]vitest\.mjs$/, vitest, vitestWorkers],
+  [/[\\/]jest(-cli)?[\\/]bin[\\/]jest\.js$/, jest, jestWorkers],
   [/[\\/]@angular[\\/]cli[\\/]bin[\\/]ng\.js$/, angular],
 ];
 
@@ -154,7 +184,9 @@ if (isMainThread && process.argv[1] && !inATest) {
     const runner = RUNNERS.find(([is]) => is.test(program));
     if (runner) {
       const args = process.argv.slice(2);
-      const flags = await runner[1](args, program);
+      const count = WORKERS ? (runner[2]?.(args, program) ?? []) : [];
+      process.argv.splice(2, process.argv.length, ...args);
+      const flags = [...count, ...(await runner[1](args, program))];
       const end = args.indexOf("--");
       process.argv.splice(end < 0 ? process.argv.length : end + 2, 0, ...flags);
       process.env.SPUL_IN_A_RUNNER = "1";

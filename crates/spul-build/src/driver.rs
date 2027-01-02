@@ -3,6 +3,7 @@
 //! unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -348,6 +349,8 @@ impl Driver {
         let (graph, owner) = self.plan()?;
         let mut results = self.load();
         let picking = self.picking(params, &results, &owner)?;
+        let workers = params.workers.and_then(|n| NonZeroUsize::try_from(n).ok());
+        self.adapters.iter().for_each(|a| a.set_workers(workers));
         // What the filter keeps, by adapter.
         let mut kept: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         // What each node reports, in dependency order: its remembered

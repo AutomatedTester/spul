@@ -31,6 +31,7 @@
 //! their sessions record say which inputs they ran on.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
@@ -150,6 +151,8 @@ pub struct Components {
     managers: Option<PathBuf>,
     /// How many test files run at once.
     workers: usize,
+    /// How many a run said to run at once instead.
+    asked: workers::Asked,
 }
 
 impl Components {
@@ -159,6 +162,7 @@ impl Components {
             commands: Commands::default(),
             managers: None,
             workers: workers::by_default(),
+            asked: workers::Asked::default(),
         }
     }
 
@@ -676,13 +680,13 @@ impl Components {
     }
 
     /// Runs component `name`'s test files, if it has any: `at_once` of them at
-    /// a time, or as many as Node.js likes.
+    /// a time.
     fn run_tests(
         &self,
         target: &str,
         c: &Component,
         dep_hash: Option<&str>,
-        at_once: Option<usize>,
+        at_once: usize,
         pick: Option<&Pick>,
     ) -> ToolResult<Vec<RunItem>> {
         let root = normalize(&self.root);
@@ -706,7 +710,7 @@ impl Components {
         }
         cmd.arg(format!("--test-reporter={}", reports.reporter_url()))
             .arg("--test-reporter-destination=stdout")
-            .args(at_once.map(|n| format!("--test-concurrency={n}")))
+            .arg(format!("--test-concurrency={at_once}"))
             .args(&tests)
             .current_dir(&self.root)
             .stdin(Stdio::null())
@@ -783,10 +787,10 @@ impl Components {
             mounted += usize::from(prepared.as_ref().is_ok_and(any));
             pages.push((prepared, start.elapsed()));
         }
-        let running = mounted.min(self.workers);
-        // Those of one component alone go by what Node.js makes of the machine.
-        let at_once = (running > 1).then(|| self.workers / running);
-        workers::side_by_side(self.workers, pages.len(), |i| {
+        let workers = self.asked.get().map_or(self.workers, |n| n.get());
+        // What is left of them when each component has one goes to its files.
+        let at_once = workers / mounted.clamp(1, workers);
+        workers::side_by_side(workers, pages.len(), |i| {
             let (prepared, building) = &pages[i];
             let start = Instant::now();
             let ran = prepared.as_ref().map_err(Clone::clone).and_then(|all| {
@@ -813,6 +817,10 @@ impl BuildAdapter for Components {
 
     fn run_among(&mut self, commands: Commands) {
         self.commands = commands;
+    }
+
+    fn set_workers(&self, workers: Option<NonZeroUsize>) {
+        self.asked.set(workers);
     }
 
     fn targets(&self) -> ToolResult<Vec<Target>> {

@@ -29,6 +29,12 @@ pub(crate) fn stamp(m: &std::fs::Metadata) -> String {
     format!("{} {:?}", m.len(), m.modified().ok())
 }
 
+/// How many bytes of memory are free. Not known here: reading it takes a call
+/// into the system.
+pub(crate) fn free_memory() -> Option<u64> {
+    None
+}
+
 /// Waits until no other process has `path` open so, and opens it. Windows opens
 /// a file for one process alone, but does not wait for it.
 pub(crate) fn open_alone(options: &mut OpenOptions, path: &Path) -> io::Result<File> {

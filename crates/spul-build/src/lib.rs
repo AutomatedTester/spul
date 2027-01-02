@@ -46,6 +46,7 @@ mod vite;
 pub mod workers;
 pub mod world;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -151,6 +152,12 @@ pub trait BuildAdapter: Send + Sync {
     /// [`Driver::stop`](driver::Driver::stop) stops them. By default they are not stopped.
     fn run_among(&mut self, commands: Commands) {
         let _ = commands;
+    }
+    /// Says how many test files to run at once from now on, where this
+    /// adapter has a say in that. `None` leaves it to the project's own
+    /// script, or to what the machine has room for.
+    fn set_workers(&self, workers: Option<NonZeroUsize>) {
+        let _ = workers;
     }
     /// [`test_hashed_nodes`](Self::test_hashed_nodes), with how long each
     /// node's tests took where the adapter can tell, so tests can be

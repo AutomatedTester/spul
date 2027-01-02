@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
@@ -22,6 +23,7 @@ use crate::driver::Config;
 use crate::output::Written;
 use crate::pick::{covers_too_little, Pick};
 use crate::projects::{self, Manager, Package};
+use crate::workers::{self, Asked};
 use crate::world::{normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
 
@@ -60,6 +62,8 @@ pub struct Npm {
     built: Built,
     /// Where the package managers are, when not on the `PATH`.
     managers: Option<PathBuf>,
+    /// How many test files a run said to run at once.
+    workers: Asked,
 }
 
 impl Npm {
@@ -70,6 +74,7 @@ impl Npm {
             root,
             commands: Commands::default(),
             managers: None,
+            workers: Asked::default(),
         }
     }
 
@@ -144,6 +149,10 @@ impl BuildAdapter for Npm {
 
     fn test(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
         self.test_at(targets, None, None, &self.plan()?)
+    }
+
+    fn set_workers(&self, workers: Option<NonZeroUsize>) {
+        self.workers.set(workers);
     }
 
     fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
@@ -740,7 +749,7 @@ impl Npm {
         dep_hash: Option<&str>,
         pick: Option<(&Pick, Option<&str>)>,
     ) -> ToolResult<(Reports, Output, Vec<RunItem>)> {
-        let reports = Reports::picking(pick)?;
+        let reports = Reports::asking(pick, self.workers.get())?;
         let out = self.script(script, p, Some((&reports, dep_hash)))?;
         let mut found = Vec::new();
         for xml in reports.read() {
@@ -774,8 +783,8 @@ fn find<'a>(packages: &'a [Package], target: &str) -> ToolResult<&'a Package> {
 /// directory, and all of them are read.
 pub(crate) struct Reports {
     dir: PathBuf,
-    /// What has node's own runner run only the tests picked, as it goes at
-    /// the end of `NODE_OPTIONS`.
+    /// What tells node's own runner which tests to run and how many files at
+    /// once, as it goes at the end of `NODE_OPTIONS`.
     options: String,
 }
 
@@ -907,7 +916,8 @@ export default async function* spulJunit(source) {
 }
 "#;
 
-/// Has node's own runner run only the tests picked.
+/// Has node's own runner run only the tests picked, and as many files at once
+/// as it should.
 const PICK: &str = include_str!("pick.cjs");
 
 /// What a test script is told that its tests' results are named after, so
@@ -916,12 +926,15 @@ pub(crate) const PACKAGE: &str = "SPUL_PACKAGE";
 
 impl Reports {
     pub(crate) fn new() -> ToolResult<Self> {
-        Reports::picking(None)
+        Reports::asking(None, None)
     }
 
     /// For a run of the tests `pick` is for, with the pattern of the names to
-    /// ask for.
-    fn picking(pick: Option<(&Pick, Option<&str>)>) -> ToolResult<Self> {
+    /// ask for, and of `workers` files at once.
+    fn asking(
+        pick: Option<(&Pick, Option<&str>)>,
+        workers: Option<NonZeroUsize>,
+    ) -> ToolResult<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("spul-junit-{}-{n}", std::process::id()));
@@ -936,14 +949,11 @@ impl Reports {
         let asked =
             pick.map(|_| serde_json::json!({ "files": files, "pattern": pattern.unwrap_or("") }));
         let asked = serde_json::to_value(asked).unwrap_or_default();
-        let mut options = String::new();
-        if pick.is_some() {
-            let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
-            let path = dir.join("pick.cjs");
-            options += &format!(" \"--require={}\"", quoted(&path.to_string_lossy()));
-            if let Some(pattern) = pattern {
-                options += &format!(" \"--test-name-pattern=/{}/\"", quoted(pattern));
-            }
+        let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+        let path = dir.join("pick.cjs");
+        let mut options = format!(" \"--require={}\"", quoted(&path.to_string_lossy()));
+        if let Some(pattern) = pattern {
+            options += &format!(" \"--test-name-pattern=/{}/\"", quoted(pattern));
         }
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(&dir)?;
@@ -957,9 +967,15 @@ impl Reports {
                 dir.join("ask.mjs"),
                 runners::ASK
                     .replace("__DIR__", &quoted)
-                    .replace("__PICK__", &asked.to_string()),
+                    .replace("__PICK__", &asked.to_string())
+                    .replace("__WORKERS__", &serde_json::json!(workers).to_string()),
             )?;
-            let node = serde_json::json!({ "files": files, "options": options });
+            let node = serde_json::json!({
+                "files": files,
+                "options": options,
+                "workers": workers,
+                "byDefault": workers::by_default(),
+            });
             std::fs::write(
                 dir.join("pick.cjs"),
                 PICK.replace("__DIR__", &quoted)

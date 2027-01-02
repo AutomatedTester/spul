@@ -87,11 +87,23 @@ each with cookies, storage and a network of its own. So each more takes little
 memory. In Firefox each has a browser to itself, and so has a test that records a
 tape.
 
-The tests of components run side by side too: as many test files at once as the
-machine has pairs of cores.
+The tests of components run side by side too.
 
-How many files run at once is up to your test runner. To have them run one by one,
-add `--test-concurrency=1` to `node --test` in your `test` script.
+Spul runs half as many test files at once as the machine has cores, which leaves the
+other half for your app and the browser. On Linux it runs fewer when there is little
+memory: one for each 512 MB that is free. The tests in one file always run in order.
+To choose the number yourself:
+
+```sh
+npx spul test --workers 4
+```
+
+To keep it for everyone, put `--test-concurrency=4` after `node --test` in your `test`
+script, or 1 to run the files one by one. `--workers` goes before what the script says.
+
+Vitest and Jest take the number from `--workers` too. Without it they run as many as
+they would without Spul, and so do other test runners, which `--workers` does not
+change.
 
 ## Service addresses come from the environment
 

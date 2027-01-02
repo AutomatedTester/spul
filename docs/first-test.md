@@ -88,8 +88,9 @@ the wait. With `clock = { mode = "real" }` it does. Each test opens its own brow
 which closes when the test ends. Chrome also shows an empty window behind it. The page
 is as wide as it is without a window, and about as high.
 
-Leave the window in front, and watch one file at a time. A page is told when its
-window loses the focus, and some close a menu at that.
+With `--headed`, test files run one after another unless you give `--workers`. Leave
+the window in front: a page is told when its window loses the focus, and some close a
+menu at that.
 
 Before you commit, run `npx spul test`, or `npx spul test --affected` to leave out
 what has passed and not changed since. A test that passes alone does not say

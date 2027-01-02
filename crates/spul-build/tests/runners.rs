@@ -3,6 +3,7 @@
 //! which write what they were asked to as those do.
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use spul_build::{
@@ -419,4 +420,62 @@ fn jest_is_given_a_filter_for_the_picked_files() {
     assert!(!args.contains("testNamePattern"), "{args}");
     let cart = "app::src/cart.test.ts > cart > ";
     assert_eq!(names, [format!("{cart}adds"), format!("{cart}pays")]);
+}
+
+/// The flags a runner is given when a run says how many files run at once.
+fn with_workers(t: &TempDir, workers: usize) -> Vec<String> {
+    let npm = Npm::new(t.path());
+    npm.set_workers(NonZeroUsize::new(workers));
+    npm.test(&["npm:app".into()]).unwrap();
+    serde_json::from_str(&args(t.path()).pop().unwrap()).unwrap()
+}
+
+#[test]
+fn vitest_and_jest_take_the_run_s_count_in_place_of_the_script_s() {
+    let vitest = |version: &str, own: &str| {
+        let t = app(
+            &format!("node {VITEST} run {own} src"),
+            &[
+                (VITEST, &runner("--outputFile.json", PASSES)),
+                ("node_modules/vitest/package.json", version),
+            ],
+        );
+        with_workers(&t, 3)
+    };
+    let v5 = r#"{"type":"module","version":"5.1.2"}"#;
+    for own in [
+        "",
+        "--maxWorkers 1",
+        "--max-workers=1",
+        "--no-file-parallelism",
+    ] {
+        let args = vitest(v5, own);
+        let said: Vec<_> = args
+            .iter()
+            .filter(|a| a.contains("orkers") || a.contains("arallelism"))
+            .collect();
+        assert_eq!(
+            said,
+            ["--maxWorkers=3", "--fileParallelism"],
+            "{own}: {args:?}"
+        );
+        assert_eq!(args[..2], ["run", "src"], "{own}: {args:?}");
+    }
+    // Before 4, a project's fewest could be more than that.
+    let args = vitest(r#"{"type":"module","version":"3.2.4"}"#, "");
+    assert!(args.contains(&"--minWorkers=1".to_string()), "{args:?}");
+
+    for own in ["", "--maxWorkers 1", "-w 1", "--runInBand", "-i"] {
+        let t = app(
+            &format!("node {JEST} {own} src"),
+            &[(JEST, &runner("--outputFile", PASSES))],
+        );
+        let args = with_workers(&t, 3);
+        assert_eq!(args[0], "src", "{own}: {args:?}");
+        assert!(
+            args.contains(&"--maxWorkers=3".to_string()),
+            "{own}: {args:?}"
+        );
+        assert_eq!(args.len(), 4, "{own}: {args:?}");
+    }
 }
