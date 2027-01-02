@@ -824,8 +824,9 @@ const ended = ({ exitCode, signal }, stderr, diagnostics) => {
   return `exited with code ${exitCode}${hangs ? `: ${hangs.trim()}` : ""}`;
 };
 
-// As much of what a test printed as is kept: the end.
-const MOST = 16 * 1024;
+// As much of what a test printed as is kept: the end. junit.rs keeps no more
+// than 16 KB.
+const MOST = 12 * 1024;
 const end = (said) => {
   const plain = stripVTControlCharacters(said);
   if (plain.length <= MOST) return plain;
@@ -836,16 +837,19 @@ const end = (said) => {
 // What Node warns of is no test's doing.
 const own = (stderr) => stderr.replace(/^\(node:\d+\) .*Warning: .*\n(?:\(Use `node --trace-.*\n)?/gm, "");
 
+// Text that XML and JSON can hold: a report with one character they can't is
+// lost whole.
+const fit = (said) => stripVTControlCharacters(said).replace(/[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/gu, "\ufffd");
+
 // Has the report give what is known of an error in place of the error, in JSON
 // (junit.rs reads it): junit asks an error itself how it reads.
 const tell = (error, known) => {
-  const json = KNOWN + JSON.stringify(known);
+  const json = KNOWN + JSON.stringify(known, (_, value) => (typeof value === "string" ? fit(value) : value));
   Object.defineProperty(error, inspect.custom, { value: () => json, configurable: true });
 };
 
 async function* withReasons(source) {
   const printed = new Map();
-  const tests = new Map();
   const events = [];
   const stderr = new Map();
   const diagnostics = new Map();
@@ -859,8 +863,6 @@ async function* withReasons(source) {
       const said = event.type === "test:stderr" ? own(message) : message;
       printed.set(path, ((printed.get(path) ?? "") + said).slice(-2 * MOST));
     }
-    const ends = event.type === "test:pass" || event.type === "test:fail";
-    if (ends && event.data.details?.type !== "suite") tests.set(path, (tests.get(path) ?? 0) + 1);
     if (event.type === "test:diagnostic") diagnostics.set(path, [...(diagnostics.get(path) ?? []), message]);
   }
   for (const event of events) {
@@ -882,19 +884,20 @@ async function* withReasons(source) {
       const message = error.failureType === "hookFailed" ? error.message : cause?.message;
       // Spul's client knows what each test printed. Of another test, only what
       // its whole file did, which is said once.
-      let output = cause?.spulOutput;
+      let output = typeof cause?.spulOutput === "string" ? end(cause.spulOutput) : undefined;
       const path = event.data.file && resolve(event.data.file);
-      if (typeof output !== "string" && printed.has(path)) {
-        output = printed.get(path);
-        if (output.trim() && tests.get(path) > 1) output = `(from all the tests in ${where(`${path}:1`)?.slice(0, -2)})\n${output}`;
+      if (output === undefined && printed.has(path)) {
+        output = end(printed.get(path));
+        if (output.trim()) output = `(all that ${where(`${path}:1`)?.slice(0, -2)} printed)\n${output}`;
         printed.delete(path);
       }
       tell(error, {
-        message: stripVTControlCharacters(typeof message === "string" && message ? message : error.message),
+        message: typeof message === "string" && message ? message : error.message,
         stack: typeof cause?.stack === "string" ? cause.stack : undefined,
-        output: typeof output === "string" ? end(output) : undefined,
+        output,
       });
     }
+    if (error && fit(error.message) !== error.message) error.message = fit(error.message);
     yield event;
   }
 }

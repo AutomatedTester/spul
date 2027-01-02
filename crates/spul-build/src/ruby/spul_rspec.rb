@@ -31,7 +31,7 @@ class SpulRspec
     error = notification.example.execution_result.exception
     said = SpulReport.one_line(error.message)
     expected = defined?(RSpec::Expectations) && error.is_a?(RSpec::Expectations::ExpectationNotMetError)
-    write(notification.example, "fail", expected ? said : "#{error.class}: #{said}", SpulReport.details(error))
+    write(notification.example, "fail", expected ? said : "#{error.class}: #{said}", SpulReport.details(error, expected))
   end
 
   private

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use spul_protocol::{
-    protocol::{ItemOutcome, RunItem},
+    protocol::{ItemDetails, ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
 };
 
@@ -523,6 +523,14 @@ impl Cargo {
             )]);
         }
         let mut items = parse_libtest(package, &stdout);
+        let code = self.code();
+        for item in &mut items {
+            let panic = item.reason.as_deref();
+            item.details = junit::some(ItemDetails {
+                at: panic.and_then(|reason| code.place(reason)),
+                ..ItemDetails::default()
+            });
+        }
         items.sort_by(|a, b| a.name.cmp(&b.name));
         // A test binary that crashed reports no FAILED line for its tests.
         if !out.status.success() && items.iter().all(|i| i.outcome != ItemOutcome::Fail) {
@@ -560,6 +568,14 @@ impl Cargo {
         }
     }
 
+    fn code(&self) -> Code<'_> {
+        Code {
+            root: &self.root,
+            dir: &self.root,
+            innermost: Innermost::First,
+        }
+    }
+
     fn target_directory(&self) -> ToolResult<PathBuf> {
         #[derive(Deserialize)]
         struct Dirs {
@@ -589,12 +605,7 @@ impl Cargo {
         let out = self.run(&nextest_args(packages, &config))?;
         match std::fs::read_to_string(&report) {
             Ok(xml) => {
-                let code = Code {
-                    root: &self.root,
-                    dir: &self.root,
-                    innermost: Innermost::First,
-                };
-                let mut items = junit::parse_of(&xml, Some(&code))?;
+                let mut items = junit::parse_of(&xml, Some(&self.code()))?;
                 items.sort_by(|a, b| a.name.cmp(&b.name));
                 Ok((Some(items), out))
             }
