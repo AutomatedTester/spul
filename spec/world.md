@@ -107,13 +107,16 @@ framework's own build uses), the test depends on the package's build instead,
 as with `file`, and the directory need not be there before it. A `dir` that is not there is a tool error
 that says so.
 
-One request is the browser's, not the app's: a browser's own request for
-`/favicon.ico`, which no element, script or navigation asked for (Firefox
-makes one for each page; Chrome headless does not). When nothing above
-answers it, it gets an empty `404`, is never refused and is never written
-to a tape, so a tape recorded in one browser replays in the other. A
-favicon the page itself asks for, through `<link rel="icon">` or `<img>`,
-is the app's and follows the order above.
+One request is the browser's, not the app's: a browser's own request for a
+page's icon, which it makes when it likes, so that one run may have it and
+the next not. That is the icon of a `<link rel="icon">`, or `/favicon.ico`
+where no element, script or navigation asked for it. It is not recorded. A
+fixture or a pass-through host answers it. A tape or a service does not, and
+no fault counts it, as that would change what the page gets. With no other
+answer it gets an empty `404`. It is never refused and never written to a
+tape, so a tape recorded in one browser replays in the other. An icon that
+the page itself asks for, through `<img>` or `fetch`, is the app's and
+follows the order above.
 
 A request that reaches the network without passing the gate (a gap in the
 browser's interception) is a tool error naming it, never a pass.
@@ -174,7 +177,7 @@ A document's own response (a navigation's) is never held: the new page
 replaces the one the waiting responses were for. Responses from the real
 network (pass-through, and every request in record mode) are not held:
 their timing is already declared nondeterminism. Nor is the empty `404`
-for a browser's own request for `/favicon.ico`. A response still held when the test
+for a browser's own request for a page's icon. A response still held when the test
 ends is released then, all at once, like any other request the gate
 still holds.
 
