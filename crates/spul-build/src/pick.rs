@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use spul_protocol::protocol::{ItemOutcome, RunItem};
 
@@ -28,6 +29,43 @@ pub enum Names {
     Containing(String),
     /// Its item has one of these names.
     Exactly(Vec<String>),
+}
+
+/// What the tests of an adapter's targets are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Language {
+    JavaScript,
+    Python,
+    Ruby,
+}
+
+impl Language {
+    /// Whether `path` can hold tests in it: a directory, or a file that is
+    /// not another's.
+    pub(crate) fn can_be(self, path: &Path) -> bool {
+        let of = match path.extension().and_then(|e| e.to_str()) {
+            _ if path.is_dir() => return true,
+            Some("py") => Language::Python,
+            Some("rb") => Language::Ruby,
+            _ => Language::JavaScript,
+        };
+        of == self
+    }
+}
+
+/// Whether what the test command `out` is of says is that its tests cover too little of
+/// the code, in the words of c8, nyc, Node.js, Vitest, Jest, pytest-cov or
+/// SimpleCov. That is of all the tests, and says nothing of those picked.
+pub(crate) fn covers_too_little(out: &Output) -> bool {
+    let said = [&out.stdout, &out.stderr].map(|text| String::from_utf8_lossy(text));
+    let mut lines = said.iter().flat_map(|text| text.lines());
+    lines.any(|line| {
+        let line = line.to_lowercase();
+        line.contains("coverage")
+            && ["threshold", "not reached", "expected minimum"]
+                .iter()
+                .any(|short| line.contains(short))
+    })
 }
 
 /// More names than this are not asked for one by one: a command line has a
@@ -55,6 +93,32 @@ impl Pick {
             return matches!(item.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
         }
         self.names.fit(&item.name)
+    }
+
+    /// Whether the run is for what `module` can have, a file of Python that
+    /// did not load: any test, but for one whose whole name is of another.
+    pub(crate) fn can_be_in(&self, module: &str) -> bool {
+        let has = |name: &str| {
+            let rest = name.strip_prefix(module);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+        };
+        match &self.names {
+            Names::Any => true,
+            Names::Containing(text) => !text.contains("::") || has(text),
+            Names::Exactly(names) => names.iter().any(|n| has(n)),
+        }
+    }
+
+    /// Whether `found`, of a target in `dir`, has a test for each name it is
+    /// for, or for the part of one.
+    pub(crate) fn is_found(&self, found: &[RunItem], dir: &Path) -> bool {
+        match &self.names {
+            Names::Exactly(names) => names.iter().all(|n| found.iter().any(|i| i.name == *n)),
+            _ => {
+                let mut tests = found.iter().filter(|i| !is_whole(&i.name));
+                tests.any(|i| self.keeps(i, dir))
+            }
+        }
     }
 
     /// The names of tests of `package` to ask for, each from its outermost
@@ -97,9 +161,15 @@ impl Pick {
     /// test to see whether another inside it, made by `t.test`, has the name.
     pub(crate) fn outermost(&self, package: &str) -> Option<String> {
         let wanted = self.wanted(package)?;
+        if !wanted.iter().any(|w| w.text.contains(SUITE)) {
+            return None;
+        }
         let mut all = BTreeSet::new();
         for w in &wanted {
-            let (first, _) = w.text.split_once(SUITE)?;
+            let Some((first, _)) = w.text.split_once(SUITE) else {
+                all.insert(w.pattern("$"));
+                continue;
+            };
             all.insert(
                 Wanted {
                     text: first.to_owned(),
