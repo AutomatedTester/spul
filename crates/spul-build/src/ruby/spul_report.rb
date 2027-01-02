@@ -8,6 +8,10 @@
 # before Bundler is set up could be the wrong version of it.
 module SpulReport
   DIR = ENV["SPUL_RUBY_REPORT"]
+  # A pattern for the names of the only tests to run, if not all are.
+  PICK = ENV["SPUL_RUBY_PICK"]
+  # The only files whose Minitest tests are to run, a line each.
+  FILES = ENV["SPUL_RUBY_FILES"]
 
   class << self
     # Says that a framework Spul can read runs, even if it has no tests. What
@@ -40,6 +44,8 @@ module SpulReport
 
       def leave_environment
         ENV.delete("SPUL_RUBY_REPORT")
+        ENV.delete("SPUL_RUBY_PICK")
+        ENV.delete("SPUL_RUBY_FILES")
         give("RUBYOPT", ENV["RUBYOPT"].to_s.split.reject { |word| word.include?("spul_report") }.join(" "))
         dirs = ENV["RUBYLIB"].to_s.split(File::PATH_SEPARATOR)
         give("RUBYLIB", dirs.reject { |dir| dir == DIR }.join(File::PATH_SEPARATOR))
@@ -97,6 +103,19 @@ module SpulReport
       super
       SpulReport.started("minitest")
       reporter << MinitestReporter.new
+      # Minitest 6 has another name for it.
+      options[:filter] = options[:include] = "/#{PICK}/" if PICK
+      keep_files(FILES.split("\n").map { |f| File.realpath(f) }) if FILES
+    end
+
+    def keep_files(files)
+      Minitest::Runnable.runnables.select! do |klass|
+        tests = klass.instance_methods(false).grep(/\Atest_/)
+        tests.any? do |test|
+          file = klass.instance_method(test).source_location&.first
+          file && File.exist?(file) && files.include?(File.realpath(file))
+        end
+      end
     end
   end
 

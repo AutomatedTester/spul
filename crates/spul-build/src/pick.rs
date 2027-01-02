@@ -51,7 +51,7 @@ impl Pick {
         if name.file.is_some_and(|f| !self.keeps_file(&dir.join(f))) {
             return false;
         }
-        if name.test.is_empty() && self.names != Names::Any {
+        if is_whole(&item.name) && self.names != Names::Any {
             return matches!(item.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
         }
         self.names.fit(&item.name)
@@ -82,8 +82,13 @@ impl Pick {
     /// A regular expression, as JavaScript and Ruby read it, for those names,
     /// with what is between a suite and its test being a space or `>`.
     pub(crate) fn pattern(&self, package: &str) -> Option<String> {
+        self.pattern_to(package, "$")
+    }
+
+    /// [`pattern`](Self::pattern), with `end` after each whole name.
+    pub(crate) fn pattern_to(&self, package: &str, end: &str) -> Option<String> {
         let wanted = self.wanted(package)?;
-        let all: BTreeSet<String> = wanted.iter().map(Wanted::pattern).collect();
+        let all: BTreeSet<String> = wanted.iter().map(|w| w.pattern(end)).collect();
         Some(all.into_iter().collect::<Vec<_>>().join("|"))
     }
 
@@ -100,7 +105,7 @@ impl Pick {
                     text: first.to_owned(),
                     ..w.clone()
                 }
-                .pattern(),
+                .pattern("$"),
             );
         }
         Some(all.into_iter().collect::<Vec<_>>().join("|"))
@@ -112,7 +117,12 @@ impl Names {
     pub(crate) fn fit(&self, name: &str) -> bool {
         match self {
             Names::Any => true,
-            Names::Exactly(names) => names.iter().any(|n| n == name),
+            // pytest names a file that does not load as it does a class, and
+            // its tests are then all to run.
+            Names::Exactly(names) => names.iter().any(|n| {
+                let rest = name.strip_prefix(n.as_str());
+                rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+            }),
             Names::Containing(text) => {
                 let item = Name::of(name);
                 let wanted = Name::within(text, item.package.unwrap_or_default());
@@ -138,7 +148,7 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    fn pattern(&self) -> String {
+    fn pattern(&self, end: &str) -> String {
         let mut out = String::from(if self.start { "^" } else { "" });
         for (at, suite) in self.text.split(SUITE).enumerate() {
             if at > 0 {
@@ -161,7 +171,21 @@ impl Wanted {
             }
         }
         if self.end {
-            out.push('$');
+            out.push_str(end);
+        }
+        out
+    }
+
+    /// The same as a pattern of Python's `unittest`, which has it anywhere in
+    /// a name when it has no `*`.
+    pub(crate) fn glob(&self) -> String {
+        let mut out = String::new();
+        for c in self.text.chars() {
+            match c {
+                '[' | '*' | '?' => out.extend(['[', c, ']']),
+                ' ' | '_' => out.push('?'),
+                c => out.push(c),
+            }
         }
         out
     }
@@ -236,10 +260,21 @@ fn plain(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether an item called `name` is of a target or a test file as a whole.
+/// Whether an item called `name` is of a target, a test file or a class of
+/// tests as a whole.
 pub(crate) fn is_whole(name: &str) -> bool {
+    /// What Python's `unittest` calls a module that does not load, and a class
+    /// or module that is not set up.
+    const UNITTEST: [&str; 5] = [
+        "unittest.loader._FailedTest.",
+        "setUpClass (",
+        "tearDownClass (",
+        "setUpModule (",
+        "tearDownModule (",
+    ];
     let name = Name::of(name);
-    name.package.is_none() || name.test.is_empty()
+    let test = name.test;
+    name.package.is_none() || test.is_empty() || UNITTEST.iter().any(|u| test.starts_with(u))
 }
 
 /// Up to three of `known` that are most like `name`: they have most of its

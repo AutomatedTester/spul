@@ -5,6 +5,11 @@
 class SpulRspec
   RSpec::Core::Formatters.register self, :stop, :example_started, :example_passed, :example_failed, :example_pending
 
+  # As its `--example` does.
+  if SpulReport::PICK
+    RSpec.configuration.filter_run_including(full_description: Regexp.new(SpulReport::PICK))
+  end
+
   def initialize(_output)
     SpulReport.started("rspec")
     @running = 0
