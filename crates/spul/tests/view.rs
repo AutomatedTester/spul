@@ -107,6 +107,54 @@ fn view_serves_the_runs_of_the_repo_it_is_run_in() {
 }
 
 #[test]
+fn view_of_a_run_prints_an_address_that_opens_it() {
+    let (repo, run) = repo_with_a_run();
+    let (_view, url) = start(
+        repo.path(),
+        &["view", &run, "--listen", "127.0.0.1:0"],
+        "spul live view on ",
+    );
+    let (page, fragment) = url.split_once('#').unwrap_or_else(|| panic!("{url}"));
+    assert_eq!(fragment, format!("run={run}"));
+    assert_eq!(get(page, &format!("/timelines/{run}/run.json")).0, 200);
+}
+
+#[test]
+fn view_of_a_run_that_is_not_there_says_so() {
+    let (repo, _) = repo_with_a_run();
+    for run in ["r-none", "../runs"] {
+        let out = spul()
+            .current_dir(repo.path())
+            .args(["view", run, "--listen", "127.0.0.1:0"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&format!("no run {run} in")), "{stderr}");
+    }
+}
+
+/// A live view left open from before serves the run too.
+#[test]
+fn view_of_a_run_while_another_view_is_open_names_its_address() {
+    let (repo, run) = repo_with_a_run();
+    let (_view, url) = start(
+        repo.path(),
+        &["view", "--listen", "127.0.0.1:0"],
+        "spul live view on ",
+    );
+    let addr = url.trim_start_matches("http://").trim_end_matches('/');
+    let out = spul()
+        .current_dir(repo.path())
+        .args(["view", &run, "--listen", addr])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&format!("{url}#run={run}")), "{stderr}");
+}
+
+#[test]
 fn up_can_serve_the_live_view_beside_the_protocol() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join(".git")).unwrap();
