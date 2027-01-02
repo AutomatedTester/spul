@@ -125,6 +125,9 @@ struct Known {
     message: Option<String>,
     stack: Option<String>,
     output: Option<String>,
+    /// Whether the test is one of Spul's client.
+    #[serde(default)]
+    spul: bool,
 }
 
 /// What the report says of a failure, `f` of `case`, beside its reason.
@@ -140,10 +143,14 @@ fn details(
         message: f.attribute("message").map(|m| message(m.trim(), f, case)),
         stack: Some(text.to_owned()),
         output: printed(case),
+        spul: false,
     });
     some(ItemDetails {
         message: known.message.filter(|m| !m.trim().is_empty()),
-        at: known.stack.and_then(|stack| code.place(&stack)),
+        at: known.stack.and_then(|stack| {
+            let in_test = known.spul.then(|| code.place_in_test(&stack)).flatten();
+            in_test.or_else(|| code.place(&stack))
+        }),
         output: known.output.filter(|o| !o.trim().is_empty()),
         ..ItemDetails::default()
     })
