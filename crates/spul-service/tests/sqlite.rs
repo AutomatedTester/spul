@@ -210,3 +210,29 @@ async fn a_command_that_writes_elsewhere_is_told_of() {
         "{why}"
     );
 }
+
+#[tokio::test]
+async fn a_reference_to_its_name_gives_the_path_of_its_file() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("migrate.py"),
+        "import os, sqlite3\nassert os.environ['AT'] == os.environ['DATABASE_URL']\n\
+         sqlite3.connect(os.environ['AT']).executescript('CREATE TABLE items (id, name)')\n",
+    )
+    .unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let declared = json!({
+        "engine": "sqlite",
+        "url": "{path}",
+        "migrate": {
+            "command": [python, "migrate.py"],
+            "inputs": ["migrate.py"],
+            "env": {"AT": "${databases.shop.name}"},
+        },
+    });
+    let databases = Databases::default();
+    let slice = served(&databases, root.path(), declared).await.unwrap();
+    assert!(names(&path(&slice, "DATABASE_URL", "")).is_empty());
+    let referred = &slice.referred()["shop"];
+    assert_eq!(referred.given, slice.urls()["shop"]["DATABASE_URL"]);
+}
