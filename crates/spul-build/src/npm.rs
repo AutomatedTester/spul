@@ -743,24 +743,103 @@ fn quotes_once(report: String) -> String {
 /// A node:test reporter that writes the JUnit report of its run to a file of
 /// its own in `DIR`, and nothing to its destination. Of a test that a hook
 /// failed, node's message says only which hook, so the hook's reason is added.
+///
+/// Of a file that failed as a whole, as one that does not load, node's message
+/// is only "test failed". Why is in what its process wrote to stderr as it
+/// ended, or, for an error thrown while the file has tests, in a diagnostic.
+/// Either can come after the failure, so the report is made at the end.
 const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { join } from "node:path";
-import { inspect } from "node:util";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspect, stripVTControlCharacters } from "node:util";
 const DIR = __DIR__;
+const oneLine = (said) => said.trim().replace(/\s*\n\s*/g, " ");
 // Anything can be thrown, also what is no text and can't be made into it.
-const text = (thrown) => {
-  const said = [thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown);
-  return said.replace(/\s*\n\s*/g, " ");
+const text = (thrown) => oneLine([thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown));
+
+// `place`, a file's path or URL and a line, from the package's directory, or
+// nothing when it is not the project's own code.
+const where = (place) => {
+  const [, file, line] = /^(.*):(\d+)$/.exec(place) ?? [];
+  try {
+    const path = file.startsWith("file:") ? fileURLToPath(file) : file;
+    if (!isAbsolute(path) || /[\\/]node_modules[\\/]/.test(path)) return undefined;
+    return `${relative(process.cwd(), path).replaceAll("\\", "/")}:${line}`;
+  } catch {
+    return undefined;
+  }
 };
+
+const PLACE = /^(file:|node:|evalmachine\.|<|\/(?!\/)|[a-z]:[\\/]).*:\d+$/i;
+const POINTS = /^\s*\^+\s*$/;
+const FRAME = /^ {4}at .*(:\d+:\d+\)?|\((<anonymous>|native|index \d+)\))( \{)?$/;
+const FRAME_PLACE = /(?: at |\()(?:async )?((?:file:|\/|[a-z]:[\\/]).*:\d+):\d+/i;
+
+// The error that ended a process, the last thing it wrote. Node writes the
+// place, its code with a line that points into it, the error with its stack,
+// and its own version. Of TypeScript it can't load, more code follows the line
+// that points.
+const fatal = (stderr) => {
+  const lines = stripVTControlCharacters(stderr).trimEnd().split(/\r?\n/);
+  if (!/^Node\.js v\d/.test(lines.pop())) return undefined;
+  const points = (at) => {
+    const next = lines.findIndex((l, i) => i > at && (POINTS.test(l) || FRAME.test(l)));
+    return next > 0 && POINTS.test(lines[next]) ? next : undefined;
+  };
+  // Backwards, and no further than it takes: a file can write a lot.
+  let at = lines.length - 1;
+  while (at >= 0 && !(PLACE.test(lines[at]) && points(at))) at--;
+  if (at < 0) return undefined;
+  const rest = lines.slice(points(at) + 1);
+  const stack = rest.findIndex((l) => FRAME.test(l));
+  const above = (stack < 0 ? rest : rest.slice(0, stack)).filter((l) => !l.startsWith("(Use `node --trace-uncaught"));
+  const said = above.slice(Math.max(0, above.findIndex((l) => /^[\w$.]*(Error|Exception)\b/.test(l))));
+  const message = oneLine(said.join("\n"));
+  if (!message) return undefined;
+  const frames = stack < 0 ? [] : rest.slice(stack).map((l) => FRAME_PLACE.exec(l)?.[1] ?? "");
+  const place = [lines[at], ...frames].map(where).find(Boolean);
+  return place ? `${message} (${place})` : message;
+};
+
+// Why the process of a test file failed.
+const ended = ({ exitCode, signal }, stderr, diagnostics) => {
+  for (const said of diagnostics) {
+    const thrown = /created the error "(.*)" (?:which|and would have) (?:.* )?triggered an /s.exec(said)?.[1];
+    if (thrown) return oneLine(thrown);
+  }
+  // With another exit code, what is on stderr is of a program it started.
+  const error = [1, 7].includes(exitCode) && fatal(stderr);
+  if (error) return error;
+  if (signal) return `ended by ${signal}`;
+  const hangs = exitCode === 13 && /^Warning: Detected unsettled top-level await.*/m.exec(stderr)?.[0];
+  return `exited with code ${exitCode}${hangs ? `: ${hangs.trim()}` : ""}`;
+};
+
 async function* withReasons(source) {
+  const events = [];
+  const stderr = new Map();
+  const diagnostics = new Map();
   for await (const event of source) {
+    events.push(event);
+    const { file, message } = event.data ?? {};
+    if (!file) continue;
+    const path = resolve(file);
+    if (event.type === "test:stderr") stderr.set(path, (stderr.get(path) ?? "") + message);
+    if (event.type === "test:diagnostic") diagnostics.set(path, [...(diagnostics.get(path) ?? []), message]);
+  }
+  for (const event of events) {
     const error = event.type === "test:fail" ? event.data.details?.error : undefined;
     if (error?.failureType === "hookFailed" && error.cause) {
       // Tests that one hook failed can share its error.
       const why = `: ${text(error.cause)}`;
       if (!error.message.endsWith(why)) error.message += why;
+    }
+    // Only the error of a file's process has an exit code.
+    if (error?.message === "test failed" && error.exitCode !== undefined) {
+      const path = resolve(event.data.name);
+      error.message = ended(error, stderr.get(path) ?? "", diagnostics.get(path) ?? []);
     }
     yield event;
   }
@@ -1324,6 +1403,158 @@ mod tests {
             why("@x/a::Z > inside"),
             "failed running beforeEach hook: Symbol(odd)"
         );
+    }
+
+    /// What `items` say of each failed file in `test` of `@x/a`, by its name.
+    fn reasons_of_files(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let t = workspace();
+        std::fs::remove_file(t.path().join("packages/a/test/a.test.mjs")).unwrap();
+        for (file, text) in files {
+            write(t.path(), &format!("packages/a/{file}"), text);
+        }
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let failed = items.into_iter().filter(|i| i.outcome == ItemOutcome::Fail);
+        failed
+            .map(|i| {
+                let name = i.name.strip_prefix("@x/a::").unwrap().replace('\\', "/");
+                let name = name.rsplit('/').next().unwrap().to_string();
+                (name, i.reason.unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_test_file_that_does_not_load_says_why_and_where() {
+        let why = reasons_of_files(&[
+            ("pages/cart.ts", "export class Cart {}\n"),
+            (
+                "pages/pay.ts",
+                "export class Pay {\n  constructor(private page: string) {}\n}\n",
+            ),
+            ("test/import.test.ts", "import '../pages/cart';\n"),
+            ("test/syntax.test.ts", "import '../pages/pay.ts';\n"),
+            (
+                "test/name.test.ts",
+                "import { Till } from '../pages/cart.ts';\nnew Till();\n",
+            ),
+            (
+                "test/throws.test.ts",
+                "console.error('Error: only logged');\nthrow new Error('no shop\\n  at all');\n",
+            ),
+        ]);
+        let import = &why["import.test.ts"];
+        assert!(
+            import.starts_with("Error [ERR_MODULE_NOT_FOUND]: Cannot find module '"),
+            "{import}"
+        );
+        assert!(import.contains("cart' imported from "), "{import}");
+        let syntax = &why["syntax.test.ts"];
+        assert!(
+            syntax.contains("TypeScript parameter property is not supported in strip-only mode"),
+            "{syntax}"
+        );
+        assert!(syntax.ends_with(" (pages/pay.ts:2)"), "{syntax}");
+        let name = &why["name.test.ts"];
+        assert!(
+            name.contains("does not provide an export named 'Till'"),
+            "{name}"
+        );
+        assert!(name.ends_with(" (test/name.test.ts:1)"), "{name}");
+        assert_eq!(
+            why["throws.test.ts"],
+            "Error: no shop at all (test/throws.test.ts:2)"
+        );
+    }
+
+    /// Node.js 22 and 24 say what a file throws once it has loaded `node:test`
+    /// in different places.
+    #[test]
+    fn a_test_file_that_fails_outside_its_tests_says_why() {
+        let with_test = |then: &str| {
+            format!("import test from 'node:test';\ntest('passes', () => {{}});\n{then}\n")
+        };
+        let (throws, late) = (
+            with_test("throw new Error('no shop\\n  at all');"),
+            with_test("setTimeout(() => { throw new Error('too late'); }, 50);"),
+        );
+        let (exits, hangs) = (
+            with_test("process.exit(3);"),
+            with_test("await new Promise(() => {});"),
+        );
+        let why = reasons_of_files(&[
+            ("test/throws.test.mjs", &throws),
+            ("test/late.test.mjs", &late),
+            ("test/exits.test.mjs", &exits),
+            ("test/hangs.test.mjs", &hangs),
+        ]);
+        let throws = &why["throws.test.mjs"];
+        assert!(throws.starts_with("Error: no shop at all"), "{throws}");
+        assert_eq!(why["late.test.mjs"], "Error: too late");
+        assert_eq!(why["exits.test.mjs"], "exited with code 3");
+        let hangs = &why["hangs.test.mjs"];
+        assert!(
+            hangs.starts_with("exited with code 13: Warning: Detected unsettled top-level await"),
+            "{hangs}"
+        );
+    }
+
+    #[test]
+    fn what_ended_a_test_file_is_not_taken_from_elsewhere() {
+        let why = reasons_of_files(&[
+            // After its test has ended, which Node.js words another way.
+            (
+                "test/leak.test.mjs",
+                "import test from 'node:test';\n\
+                 test('a', () => { setTimeout(() => { throw new Error('leak'); }, 20); });\n\
+                 test('b', () => new Promise((done) => setTimeout(done, 200)));\n",
+            ),
+            // A program that it started crashed, and that is not why.
+            ("server.mjs", "throw new Error('bad config');\n"),
+            (
+                "test/child.test.mjs",
+                "import { spawnSync } from 'node:child_process';\n\
+                 spawnSync(process.execPath, ['server.mjs'], { stdio: 'inherit' });\n\
+                 process.exit(3);\n",
+            ),
+            // Messages and code that read like what Node.js puts around them.
+            (
+                "test/caret.test.mjs",
+                "throw new Error('bad map:\\na: {b\\n   ^\\n');\n",
+            ),
+            (
+                "test/port.test.mjs",
+                "throw new Error('refused'); // it is at localhost:5432\n",
+            ),
+            (
+                "test/at.test.mjs",
+                "throw new Error('needs:\\n    at least one shop');\n",
+            ),
+            // Raised in code that is not the project's.
+            ("test/json.test.mjs", "\nJSON.parse('{x');\n"),
+            (
+                "node_modules/lib/index.js",
+                "module.exports = () => { throw new Error('no key'); };\n",
+            ),
+            ("test/lib.test.mjs", "import lib from 'lib';\nlib();\n"),
+        ]);
+        assert_eq!(why["leak.test.mjs"], "Error: leak");
+        assert_eq!(why["child.test.mjs"], "exited with code 3");
+        assert_eq!(
+            why["caret.test.mjs"],
+            "Error: bad map: a: {b ^ (test/caret.test.mjs:1)"
+        );
+        assert_eq!(
+            why["port.test.mjs"],
+            "Error: refused (test/port.test.mjs:1)"
+        );
+        assert_eq!(
+            why["at.test.mjs"],
+            "Error: needs: at least one shop (test/at.test.mjs:1)"
+        );
+        let json = &why["json.test.mjs"];
+        assert!(json.starts_with("SyntaxError: "), "{json}");
+        assert!(json.ends_with(" (test/json.test.mjs:2)"), "{json}");
+        assert_eq!(why["lib.test.mjs"], "Error: no key (test/lib.test.mjs:2)");
     }
 
     #[test]

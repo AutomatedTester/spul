@@ -49,16 +49,19 @@ env = [
 
 # The website makes a page of each guide in docs/. The rest is what shows that
 # its home page is true (site/src/lib/home.ts), and where its tests look for it.
+# Its demo is the built live view, on the runs in site/demo.
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
   "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
+  "budgets.toml", "spec/performance.md", ".github/workflows/speed-nightly.yml",
   "spul.toml", ".github/workflows/ci.yml",
 ]
+deps = ["npm:@spul/liveview"]
 
 # The website's suite, on its built files. It uses e2e's lint and runner.
 [build.targets."npm:@spul/site-suite"]
-inputs = ["e2e/src"]
+inputs = ["e2e/src", "site/demo/record.ts", "examples/checkout/harness", "examples/checkout/scripts"]
 deps = ["cargo:spul", "npm:spul-site", "npm:@spul/client"]
 world = true
 env = [
@@ -188,7 +191,10 @@ env = [
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
-env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+env = [
+  "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
+]
 
 # The Ruby probe's own tests start a Postgres server.
 [build.targets."rb:ruby"]
@@ -234,23 +240,29 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# Its Postgres and Redis tests start servers of their own.
+# Its Postgres, MySQL, MariaDB, Redis and MongoDB tests start servers of their own.
 [build.targets."cargo:spul-service"]
-env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS"]
+env = [
+  "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
+  "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
+]
 
-# Its slice tests start services with the Node.js probe, as built, two of
-# them the conformance suite's shops on pg-boss and BullMQ. Its component tests mount the
+# Its slice tests start services with the Node.js probe, as built, some of
+# them the conformance suite's shops on pg-boss, BullMQ and MySQL. Its component tests mount the
 # samples of spul-build's, and its Ruby test loads the probe into a service.
 [build.targets."cargo:spul-engine"]
 inputs = [
   "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
-  "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
+  "probe/conformance/fixtures/mysql", "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
 ]
 deps = ["npm:@spul/probe-node"]
 env = [
   "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
   "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
 ]
 
@@ -478,6 +490,12 @@ tapes = { slice = "checkout" }
 tests = "@spul/checkout::whole: *"
 slice = "checkout"
 
+# The website's demo is a recording of this one, which is in site/demo/record.ts
+# and not in the suite. Its pictures show the whole page.
+[[world.overrides]]
+tests = "@spul/checkout::whole: a discount code takes 10% off"
+device = { viewport = { width = 720, height = 1120 } }
+
 # The checkout's API tests run both services for real, with no browser.
 [[world.overrides]]
 tests = "@spul/checkout::API: *"
@@ -543,6 +561,11 @@ device = { viewport = { width = 1280, height = 800 } }
 [world.overrides.fixtures.site]
 match = { url = "https://spul.dev/*" }
 response = { dir = "site/dist" }
+
+# The demo's live view asks for this of the run that passed, which has none.
+[world.overrides.fixtures.site-demo-same]
+match = { url = "https://spul.dev/demo/live/timelines/discount-passed/diverge.json" }
+response = { status = 404 }
 
 [[world.overrides]]
 tests = "@spul/site-suite::on a phone *"

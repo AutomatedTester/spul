@@ -1,0 +1,31 @@
+# The TOML twin of ServicesConfig.own-names.json: an app with variables of its
+# own for where its database and its other service are.
+[services.shop]
+start = ["node", "src/server.js"]
+runtime = "node"
+port = 3000
+database = "shop"
+
+[services.shop.env]
+DB_HOST = "${databases.shop.host}"
+DB_PORT = "${databases.shop.port}"
+DB_USERNAME = "${databases.shop.user}"
+DB_PASSWORD = "none"
+DB_DATABASE = "${databases.shop.name}"
+PRICING_API = "${services.pricing.url}/v1"
+
+[services.pricing]
+start = ["node", "src/pricing.js"]
+runtime = "node"
+port = 3001
+
+[slices.shop]
+services = ["shop", "pricing"]
+
+[databases.shop]
+engine = "postgres"
+
+[databases.shop.migrate]
+command = ["npm", "run", "migrate"]
+env = { JDBC_URL = "jdbc:postgresql://${databases.shop.host}:${databases.shop.port}/${databases.shop.name}" }
+inputs = ["db"]

@@ -20,6 +20,7 @@
 pub mod authority;
 mod built;
 pub mod catcher;
+pub mod cookies;
 pub mod device;
 pub mod drift;
 pub mod faults;
@@ -31,6 +32,7 @@ pub mod network;
 pub mod overrides;
 mod paused;
 mod proxy;
+pub mod redact;
 pub mod requests;
 pub mod services;
 pub mod snapshot;

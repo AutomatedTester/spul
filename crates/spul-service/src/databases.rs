@@ -21,11 +21,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use spul_protocol::services::{unbuilt, BuiltBy, Database};
+use spul_protocol::services::{unbuilt, BuiltBy, Database, DatabaseEngine};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
-use crate::postgres::{sql_files, unreadable, DatabaseClock, Postgres, Template};
+use crate::engine::{self, Clock, Engine, Server, Template};
+use crate::refs::{self, DatabaseUrl};
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -35,7 +36,7 @@ const MIGRATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// their migrations change. Clones share what they keep.
 #[derive(Debug, Clone, Default)]
 pub struct Databases {
-    slots: Arc<Mutex<HashMap<Vec<String>, Arc<Slot>>>>,
+    slots: Arc<Mutex<HashMap<Set, Arc<Slot>>>>,
     led: Arc<BTreeMap<String, String>>,
     shuts: Shuts,
     /// Held to read by each call that builds or copies them.
@@ -43,6 +44,9 @@ pub struct Databases {
     /// Whether they are to be built no more.
     stopping: Arc<watch::Sender<bool>>,
 }
+
+/// The name of an engine, and those of some databases of it.
+type Set = (&'static str, Vec<String>);
 
 /// What keeps a command that builds databases from other hosts.
 pub struct Shut {
@@ -68,15 +72,20 @@ impl std::fmt::Debug for Shuts {
 /// How one database is built, with those beside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
+    engine: DatabaseEngine,
     how: How,
     /// The variable that carries its URL.
     variable: String,
+    /// The form of that URL, where its engine has more than one.
+    url: Option<String>,
     /// The databases beside it, by the variable that carries each one's URL.
     also: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum How {
+    /// Nothing does: it starts empty.
+    Empty,
     /// The `.sql` files of a directory, in name order.
     Files(PathBuf),
     /// The project's own command.
@@ -106,24 +115,43 @@ impl Recipe {
                 env: migrate.env.clone().unwrap_or_default(),
                 inputs: migrate.inputs.iter().map(|i| root.join(i)).collect(),
             },
+            None if database.engine == DatabaseEngine::Mongodb => How::Empty,
             None => return Err(ToolError::Internal(unbuilt(name))),
         };
         let also = database.also.clone().unwrap_or_default();
         let variable = database.url_variable().to_owned();
         Ok(Recipe {
+            engine: database.engine,
             how,
             variable,
+            url: database.url_form().map(str::to_owned),
             also,
         })
     }
 
     /// The variables that carry the URLs of this database, called `name`, and
-    /// of those beside it, on `postgres`.
-    pub fn urls(&self, name: &str, postgres: &Postgres) -> BTreeMap<String, String> {
+    /// of those beside it, on `server`.
+    pub fn urls(&self, name: &str, server: &dyn Server) -> BTreeMap<String, String> {
+        let url = |database: &str| self.url(database, server);
         let also = self.also.iter();
-        let also = also.map(|(var, other)| (var.clone(), postgres.url(&beside(name, other))));
-        also.chain([(self.variable.clone(), postgres.url(name))])
-            .collect()
+        let also = also.map(|(var, other)| (var.clone(), url(&beside(name, other))));
+        also.chain([(self.variable.clone(), url(name))]).collect()
+    }
+
+    /// What carries the URL of `database`, this one or one beside it.
+    fn url(&self, database: &str, server: &dyn Server) -> String {
+        match &self.url {
+            Some(form) => server.url_in(form, database),
+            None => server.url(database),
+        }
+    }
+
+    /// The URL of this database, called `name`, for a reference to it.
+    fn referred(&self, name: &str, server: &dyn Server) -> DatabaseUrl {
+        DatabaseUrl {
+            given: self.url(name, server),
+            usual: server.url(name),
+        }
     }
 
     /// The databases it makes on the server: `name`, and those beside it.
@@ -135,30 +163,34 @@ impl Recipe {
     async fn build(
         &self,
         name: &str,
-        postgres: &Postgres,
+        server: &dyn Server,
         led: &BTreeMap<String, String>,
         shuts: &Shuts,
     ) -> ToolResult<()> {
         let others: BTreeSet<&String> = self.also.values().collect();
         for other in others {
-            postgres.create_empty(&beside(name, other)).await?;
+            server.create_empty(&beside(name, other)).await?;
         }
         let (command, dir, env) = match &self.how {
-            How::Files(migrations) => return postgres.create(name, migrations).await,
+            How::Empty => return server.create_empty(name).await,
+            How::Files(migrations) => return create(server, name, migrations).await,
             How::Command {
                 command, dir, env, ..
             } => (command, dir, env),
         };
-        postgres.create_empty(name).await?;
+        server.create_empty(name).await?;
         let mut vars = led.clone();
         vars.retain(|var, _| !is_withheld(var));
-        vars.extend(env.clone());
+        let own = self.referred(name, server);
+        // Checked to be its own before anything started.
+        let give = |_, _: &str, part: &str| own.part(part);
+        vars.extend(refs::expand_all(&format!("database {name}"), env, give)?);
         let shut = match &shuts.0 {
             Some(shut) => Some(shut().await?),
             None => None,
         };
         vars.extend(shut.iter().flat_map(|shut| shut.vars.clone()));
-        vars.extend(self.urls(name, postgres));
+        vars.extend(self.urls(name, server));
         let what = format!("the command that builds database {name}");
         let process = Process::spawn(what, command, dir, &vars)?;
         let ended = process.succeed(MIGRATE_TIMEOUT).await;
@@ -173,6 +205,18 @@ impl Recipe {
             ended => ended,
         }
     }
+}
+
+/// Creates `database` afresh on `server`, replacing one of that name, and
+/// applies each `.sql` file of `migrations` in name order. A migration that
+/// fails is a tool error naming it.
+pub async fn create(server: &dyn Server, database: &str, migrations: &Path) -> ToolResult<()> {
+    let files = sql_files(migrations).map_err(|e| unreadable(database, migrations, &e))?;
+    server.create_empty(database).await?;
+    for file in files {
+        server.apply(database, &file).await?;
+    }
+    Ok(())
 }
 
 /// One set of databases.
@@ -197,16 +241,7 @@ struct Kept {
 struct Built {
     /// The hash of the migrations it was built from.
     from: [u8; 32],
-    template: Arc<Template>,
-}
-
-impl Postgres {
-    /// The clock of the databases that `recipes` built here. They keep real
-    /// time until it is first set.
-    pub fn clock(&self, recipes: &BTreeMap<String, Recipe>) -> DatabaseClock {
-        let databases = recipes.iter().flat_map(|(name, r)| r.databases(name));
-        DatabaseClock::new(self, databases)
-    }
+    template: Arc<dyn Template>,
 }
 
 impl Databases {
@@ -227,9 +262,43 @@ impl Databases {
         }
     }
 
-    /// Starts a server with `databases`, each as its recipe leaves it. A
-    /// migration or a command that fails is a tool error that names it.
-    pub async fn serve(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
+    /// Starts the servers of `databases`: one for each engine, or for each
+    /// database where they do not share one. See [`Databases::serve`].
+    pub async fn servers(&self, databases: BTreeMap<String, Recipe>) -> ToolResult<Servers> {
+        self.servers_of(databases, engine::of).await
+    }
+
+    async fn servers_of(
+        &self,
+        databases: BTreeMap<String, Recipe>,
+        of: impl Fn(DatabaseEngine) -> ToolResult<&'static dyn Engine>,
+    ) -> ToolResult<Servers> {
+        let mut engines = BTreeMap::new();
+        for (name, recipe) in databases {
+            let engine = of(recipe.engine)?;
+            let alone = (!engine.shares_a_server()).then(|| name.clone());
+            let (_, its) = engines
+                .entry((engine.name(), alone))
+                .or_insert_with(|| (engine, BTreeMap::new()));
+            its.insert(name, recipe);
+        }
+        let starting = engines.into_values().map(|(engine, recipes)| async move {
+            let server = self.serve(engine, &recipes).await?;
+            Ok::<_, ToolError>(Serving { server, recipes })
+        });
+        futures_util::future::try_join_all(starting)
+            .await
+            .map(Servers)
+    }
+
+    /// Starts a server of `engine` with `databases`, each as its recipe
+    /// leaves it. A migration or a command that fails is a tool error that
+    /// names it.
+    pub async fn serve(
+        &self,
+        engine: &dyn Engine,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Box<dyn Server>> {
         let _under_way = self.under_way.read().await;
         let mut stopping = self.stopping.subscribe();
         // Dropping the build ends its command and its server.
@@ -238,15 +307,19 @@ impl Databases {
             _ = stopping.wait_for(|stopping| *stopping) => Err(ToolError::Internal(
                 "Spul is shutting down: it builds no more databases".into(),
             )),
-            served = self.built(databases) => served,
+            served = self.built(engine, databases) => served,
         }
     }
 
-    async fn built(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
-        let Some(from) = hash(databases)? else {
-            return self.build(databases).await;
+    async fn built(
+        &self,
+        engine: &dyn Engine,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Box<dyn Server>> {
+        let Some(from) = hash(engine, databases)? else {
+            return self.build(engine, databases).await;
         };
-        let slot = self.slot(databases);
+        let slot = self.slot(engine, databases);
         let came = slot.failures.load(Ordering::SeqCst);
         let mut kept = slot.kept.lock().await;
         // A build that failed while this waited is not tried again at once.
@@ -259,11 +332,12 @@ impl Databases {
         if let Some(built) = kept.built.as_ref().filter(|built| built.from == from) {
             let template = built.template.clone();
             drop(kept);
-            if let Ok(postgres) = template.clone().serve().await {
-                return Ok(postgres);
+            if let Ok(server) = template.clone().serve().await {
+                return Ok(server);
             }
-            // Something cleaned up temporary files, or moved Postgres: they
-            // are built again, unless another slice has done so by now.
+            // Something cleaned up temporary files, or moved the server's
+            // program: they are built again, unless another slice has done so
+            // by now.
             kept = slot.kept.lock().await;
             if let Some(built) = kept.built.as_ref().filter(|b| b.from == from) {
                 if !Arc::ptr_eq(&built.template, &template) {
@@ -274,7 +348,7 @@ impl Databases {
             }
         }
         *kept = Kept::default();
-        let template = match self.template(databases).await {
+        let template = match self.template(engine, databases).await {
             Ok(template) => template,
             Err(why) => {
                 kept.failed = Some((from, why.clone()));
@@ -284,7 +358,7 @@ impl Databases {
         };
         // A migration saved while they were built may be in them or not, so
         // they are for this slice alone.
-        if hash(databases)? == Some(from) {
+        if hash(engine, databases)? == Some(from) {
             let template = template.clone();
             kept.built = Some(Built { from, template });
         }
@@ -292,33 +366,39 @@ impl Databases {
         template.serve().await
     }
 
-    async fn template(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Arc<Template>> {
-        let postgres = self.build(databases).await?;
-        Ok(Arc::new(postgres.into_template().await?))
+    async fn template(
+        &self,
+        engine: &dyn Engine,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Arc<dyn Template>> {
+        let server = self.build(engine, databases).await?;
+        server.keep().await
     }
 
-    async fn build(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
-        let postgres = Postgres::start().await?;
+    async fn build(
+        &self,
+        engine: &dyn Engine,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Box<dyn Server>> {
+        let server = engine.start().await?;
         for (name, recipe) in databases {
             let built = async {
-                recipe
-                    .build(name, &postgres, &self.led, &self.shuts)
-                    .await?;
+                recipe.build(name, &*server, &self.led, &self.shuts).await?;
                 for database in recipe.databases(name) {
-                    postgres.follow_the_clock(&database).await?;
+                    server.built(&database).await?;
                 }
                 Ok(())
             };
             if let Err(e) = built.await {
-                let _ = postgres.stop().await;
+                let _ = server.stop().await;
                 return Err(e);
             }
         }
-        Ok(postgres)
+        Ok(server)
     }
 
-    fn slot(&self, databases: &BTreeMap<String, Recipe>) -> Arc<Slot> {
-        let names = databases.keys().cloned().collect();
+    fn slot(&self, engine: &dyn Engine, databases: &BTreeMap<String, Recipe>) -> Arc<Slot> {
+        let names = (engine.name(), databases.keys().cloned().collect());
         let mut slots = self.slots.lock().expect("databases lock");
         slots.entry(names).or_default().clone()
     }
@@ -332,9 +412,89 @@ impl Databases {
     }
 }
 
+/// The servers of a slice's databases.
+/// Dropping it stops them.
+#[derive(Debug, Default)]
+pub struct Servers(Vec<Serving>);
+
+/// A server, and how the databases on it were built.
+#[derive(Debug)]
+struct Serving {
+    server: Box<dyn Server>,
+    recipes: BTreeMap<String, Recipe>,
+}
+
+impl Servers {
+    /// The variables that carry the URLs of each database and of those beside
+    /// it, by the database's name.
+    pub fn urls(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        let of = |serving: &Serving| {
+            let recipes = serving.recipes.iter();
+            let urls = recipes.map(|(name, r)| (name.clone(), r.urls(name, &*serving.server)));
+            urls.collect::<Vec<_>>()
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
+    /// The URL of each database, by its name, for what refers to it.
+    pub fn referred(&self) -> BTreeMap<String, DatabaseUrl> {
+        let of = |serving: &Serving| {
+            let recipes = serving.recipes.iter();
+            let urls = recipes.map(|(name, r)| (name.clone(), r.referred(name, &*serving.server)));
+            urls.collect::<Vec<_>>()
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
+    /// The clock of all the databases. They keep real time until it is first
+    /// set.
+    pub fn clock(&self) -> Clocks {
+        let of = |serving: &Serving| {
+            let recipes = serving.recipes.iter();
+            let databases = recipes.flat_map(|(name, r)| r.databases(name));
+            serving.server.clock(databases.collect())
+        };
+        Clocks(self.0.iter().filter_map(of).collect())
+    }
+
+    /// Says that the session has no clock of its own.
+    pub async fn time_is_real(&self) -> ToolResult<()> {
+        let told = self.0.iter().map(|serving| serving.server.time_is_real());
+        futures_util::future::try_join_all(told).await.map(drop)
+    }
+
+    /// Stops them all, and gives what went wrong.
+    pub async fn stop(self) -> Vec<ToolError> {
+        let stopping = self.0.into_iter().map(|serving| serving.server.stop());
+        let stopped = futures_util::future::join_all(stopping).await;
+        stopped.into_iter().filter_map(Result::err).collect()
+    }
+}
+
+/// What sets the time that a slice's databases read.
+#[derive(Debug)]
+pub struct Clocks(Vec<Box<dyn Clock>>);
+
+impl Clocks {
+    /// Sets the time, in milliseconds since 1970. A database that does not
+    /// take it is a tool error.
+    pub async fn set(&mut self, now_ms: f64) -> ToolResult<()> {
+        let set = self.0.iter_mut().map(|clock| clock.set(now_ms));
+        let set = futures_util::future::join_all(set).await;
+        set.into_iter().collect()
+    }
+
+    /// Lets go of the databases, so that an app may drop or copy one.
+    pub fn rest(&mut self) {
+        for clock in &mut self.0 {
+            clock.rest();
+        }
+    }
+}
+
 /// The hash of all that builds the databases, or `None` when a migration may
 /// do something else the next time, though it is the same.
-fn hash(databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
+fn hash(engine: &dyn Engine, databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
     let mut hasher = Sha256::new();
     let mut add = |bytes: &[u8]| {
         hasher.update((bytes.len() as u64).to_le_bytes());
@@ -343,11 +503,16 @@ fn hash(databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
     for (name, recipe) in databases {
         add(format!("{:?}", recipe.also).as_bytes());
         let dir = match &recipe.how {
+            How::Empty => {
+                add(name.as_bytes());
+                continue;
+            }
             How::Files(dir) => dir,
             how @ How::Command { inputs, .. } => {
                 add(name.as_bytes());
                 add(format!("{how:?}").as_bytes());
                 add(recipe.variable.as_bytes());
+                add(recipe.url.as_deref().unwrap_or_default().as_bytes());
                 for input in inputs {
                     hash_input(input, &mut add).map_err(|(path, e)| {
                         ToolError::Internal(format!(
@@ -367,7 +532,7 @@ fn hash(databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
         for file in files {
             let sql = std::fs::read(&file).map_err(unreadable)?;
             let text = String::from_utf8_lossy(&sql).to_lowercase();
-            if reads_elsewhere(&text) || writes_the_time(&text) {
+            if engine.may_differ(&text) {
                 return Ok(None);
             }
             add(file.file_name().unwrap_or_default().as_encoded_bytes());
@@ -375,6 +540,26 @@ fn hash(databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
         }
     }
     Ok(Some(hasher.finalize().into()))
+}
+
+fn unreadable(database: &str, migrations: &Path, e: &std::io::Error) -> ToolError {
+    ToolError::Internal(format!(
+        "cannot read database {database}'s migrations in {}: {e}",
+        migrations.display()
+    ))
+}
+
+/// The `.sql` files of a directory, by name.
+fn sql_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "sql") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Adds a file, or every file under a directory by name, but what tools write
@@ -413,151 +598,160 @@ fn hash_input(input: &Path, add: &mut impl FnMut(&[u8])) -> Result<(), (PathBuf,
     Ok(())
 }
 
-/// Whether a migration may read more than itself: another file, a command's
-/// output, another server or the environment. `sql` is in lower case. Text
-/// that only looks like it costs speed.
-fn reads_elsewhere(sql: &str) -> bool {
-    // psql's own commands: \i and \ir, \copy, \!, \set and \getenv.
-    let commands = ["\\i", "\\copy", "\\!", "\\set", "\\getenv"];
-    // The server's: functions such as pg_read_file, and foreign tables.
-    let server = [
-        "pg_read_",
-        "pg_ls_",
-        "pg_stat_file",
-        "lo_import",
-        "foreign table",
-        "foreign schema",
-        "dblink",
-    ];
-    if commands.iter().chain(&server).any(|c| sql.contains(c)) {
-        return true;
-    }
-    // COPY from a file or a program, not the rows that follow it.
-    sql.split(';').any(|statement| {
-        let words: Vec<&str> = statement.split_whitespace().collect();
-        let from = |w: &[&str]| w[0] == "from" && (w[1].contains('\'') || w[1] == "program");
-        words.contains(&"copy")
-            && (words.windows(2).any(from) || words.iter().any(|w| w.starts_with("from'")))
-    })
-}
-
-/// Whether a migration, in lower case, may write the time it runs at. A
-/// column's default, or a function it only defines, does not.
-fn writes_the_time(sql: &str) -> bool {
-    let times = [
-        "now()",
-        "current_date",
-        "current_time",
-        "localtime",
-        "_timestamp()",
-        "timeofday",
-        "'now'",
-        "'today'",
-        "'tomorrow'",
-        "'yesterday'",
-    ];
-    let mut run = String::new();
-    for line in sql.lines().filter(|l| !l.trim_start().starts_with("--")) {
-        run.push_str(line);
-        run.push('\n');
-    }
-    // The body of a function is between a pair of $$, as a DO block's is.
-    let mut kept = String::new();
-    for (i, part) in run.split("$$").enumerate() {
-        let before = kept.rsplit(';').next().unwrap_or_default();
-        let defined = before.contains("function") || before.contains("procedure");
-        if i % 2 == 0 || !defined {
-            kept.push_str(part);
-        }
-    }
-    kept.split(';').any(|statement| {
-        let start = statement.trim_start();
-        let shapes = start.starts_with("create table") || start.starts_with("alter table");
-        let defines = shapes && !statement.contains("select");
-        !defines && times.iter().any(|time| statement.contains(time))
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+
+    use async_trait::async_trait;
+
     use super::*;
 
-    #[test]
-    fn a_migration_that_reads_more_than_itself_is_told_apart() {
-        for sql in [
-            "\\i seed.sql",
-            "SELECT 1; \\ir ../seed.sql",
-            "\\copy t from 'rows.csv'",
-            "\\set today `date`",
-            "COPY t (a, b)\n  FROM '/srv/rows.csv' WITH (FORMAT csv);",
-            "copy t from program 'curl x';",
-            "INSERT INTO t VALUES (pg_read_file('/etc/hostname'));",
-            "COPY t FROM'/srv/rows.csv'",
-            "CREATE FOREIGN TABLE f (n int) SERVER files;",
-        ] {
-            assert!(reads_elsewhere(&sql.to_lowercase()), "{sql}");
+    /// An engine that is only files: its server is a directory, and each
+    /// database a file with its migrations one after another.
+    #[derive(Debug, Default)]
+    struct Files {
+        /// Where each server that databases were built on is.
+        built: Mutex<Vec<PathBuf>>,
+        /// Whether each database has a server of its own.
+        apart: bool,
+    }
+
+    #[derive(Debug)]
+    struct Kept(tempfile::TempDir);
+
+    #[async_trait]
+    impl Engine for Files {
+        fn name(&self) -> &'static str {
+            "files"
         }
-        for sql in [
-            "CREATE TABLE copies (n int);",
-            "COPY t (a) FROM stdin;\n1\n\\.\n",
-            "\\restrict abc\nSELECT 1;",
-            "INSERT INTO t SELECT a FROM u;",
-        ] {
-            assert!(!reads_elsewhere(&sql.to_lowercase()), "{sql}");
+        fn shares_a_server(&self) -> bool {
+            !self.apart
+        }
+        async fn start(&self) -> ToolResult<Box<dyn Server>> {
+            let dir = tempfile::tempdir().unwrap();
+            self.built.lock().unwrap().push(dir.path().to_path_buf());
+            Ok(Box::new(Kept(dir)))
+        }
+        fn may_differ(&self, migration: &str) -> bool {
+            migration.contains("random")
         }
     }
 
-    #[test]
-    fn a_migration_that_writes_the_time_is_told_apart() {
-        for sql in [
-            "INSERT INTO t VALUES (now() + interval '1 hour');",
-            "CREATE TABLE t AS SELECT CURRENT_DATE AS day;",
-            "DO $$ BEGIN UPDATE t SET at = now(); END $$;",
-            "INSERT INTO t VALUES ('today');",
-        ] {
-            assert!(writes_the_time(&sql.to_lowercase()), "{sql}");
+    #[async_trait]
+    impl Server for Kept {
+        fn url(&self, database: &str) -> String {
+            format!("file:{}", self.0.path().join(database).display())
         }
-        for sql in [
-            "-- Orders.\nCREATE TABLE t (at timestamptz DEFAULT now());",
-            "ALTER TABLE t ADD at timestamptz DEFAULT CURRENT_TIMESTAMP;",
-            "CREATE FUNCTION touch() RETURNS trigger AS $$ BEGIN NEW.at = now(); \
-             RETURN NEW; END $$ LANGUAGE plpgsql;",
-            "INSERT INTO t VALUES ('2026-01-01');",
-        ] {
-            assert!(!writes_the_time(&sql.to_lowercase()), "{sql}");
+        async fn create_empty(&self, database: &str) -> ToolResult<()> {
+            std::fs::write(self.0.path().join(database), "").unwrap();
+            Ok(())
+        }
+        async fn apply(&self, database: &str, migration: &Path) -> ToolResult<()> {
+            let file = self.0.path().join(database);
+            let was = std::fs::read_to_string(&file).unwrap();
+            let more = std::fs::read_to_string(migration).unwrap();
+            std::fs::write(file, was + &more).unwrap();
+            Ok(())
+        }
+        async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn Template>> {
+            Ok(Arc::new(*self))
+        }
+        async fn stop(self: Box<Self>) -> ToolResult<()> {
+            Ok(())
+        }
+        fn into_any(self: Box<Self>) -> Box<dyn Any> {
+            self
+        }
+    }
+
+    #[async_trait]
+    impl Template for Kept {
+        async fn serve(self: Arc<Self>) -> ToolResult<Box<dyn Server>> {
+            let dir = tempfile::tempdir().unwrap();
+            crate::directory::copy(self.0.path(), &dir.path().join("copy"), &[])
+                .map_err(|e| ToolError::Internal(e.to_string()))?;
+            for file in std::fs::read_dir(dir.path().join("copy")).unwrap() {
+                let file = file.unwrap();
+                std::fs::rename(file.path(), dir.path().join(file.file_name())).unwrap();
+            }
+            Ok(Box::new(Kept(dir)))
+        }
+    }
+
+    fn from(migration: &str) -> (tempfile::TempDir, BTreeMap<String, Recipe>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("1.sql"), migration).unwrap();
+        let recipe = Recipe {
+            engine: DatabaseEngine::Postgres,
+            how: How::Files(dir.path().to_path_buf()),
+            variable: "DATABASE_URL".into(),
+            url: None,
+            also: BTreeMap::from([("QUEUE_URL".into(), "queue".into())]),
+        };
+        (dir, BTreeMap::from([("cart".to_owned(), recipe)]))
+    }
+
+    fn read(server: &dyn Server, database: &str) -> String {
+        let url = server.url(database);
+        std::fs::read_to_string(url.strip_prefix("file:").unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_is_only_files_is_built_once_and_copied() {
+        let (databases, files) = (Databases::default(), Files::default());
+        let (dir, recipes) = from("one");
+        let first = databases.serve(&files, &recipes).await.unwrap();
+        let second = databases.serve(&files, &recipes).await.unwrap();
+        for server in [&first, &second] {
+            assert_eq!(read(&**server, "cart"), "one");
+            assert_eq!(read(&**server, "cart_queue"), "");
+        }
+        assert_ne!(first.url("cart"), second.url("cart"));
+        assert_eq!(files.built.lock().unwrap().len(), 1);
+        assert!(first.clock(BTreeSet::new()).is_none());
+
+        // What may differ the next time is built for each.
+        std::fs::write(dir.path().join("1.sql"), "RANDOM").unwrap();
+        for _ in 0..2 {
+            let server = databases.serve(&files, &recipes).await.unwrap();
+            assert_eq!(read(&*server, "cart"), "RANDOM");
+        }
+        assert_eq!(files.built.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn databases_share_a_server_unless_their_engine_keeps_them_apart() {
+        for (apart, servers) in [(false, 1), (true, 2)] {
+            let files = Files {
+                apart,
+                ..Files::default()
+            };
+            let files: &'static Files = Box::leak(Box::new(files));
+            let (_dir, mut recipes) = from("one");
+            recipes.insert("stock".into(), recipes["cart"].clone());
+            let databases = Databases::default();
+            let served = databases.servers_of(recipes, |_| Ok(files)).await.unwrap();
+            assert_eq!(files.built.lock().unwrap().len(), servers);
+            let urls = served.urls();
+            for name in ["cart", "stock"] {
+                let url = &urls[name]["DATABASE_URL"];
+                assert!(url.ends_with(name), "{url}");
+                assert!(urls[name]["QUEUE_URL"].ends_with(&format!("{name}_queue")));
+            }
+            assert!(served.stop().await.is_empty());
         }
     }
 
     #[tokio::test]
     async fn databases_whose_files_went_are_built_again() {
-        let databases = Databases::default();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("1.sql"), "CREATE TABLE t (n int);").unwrap();
-        let recipe = Recipe {
-            how: How::Files(dir.path().to_path_buf()),
-            variable: "DATABASE_URL".into(),
-            also: BTreeMap::new(),
-        };
-        let from = BTreeMap::from([("cart".to_owned(), recipe)]);
-        match databases.serve(&from).await {
-            Ok(pg) => pg.stop().await.unwrap(),
-            Err(e) if std::env::var("SPUL_REQUIRE_POSTGRES").as_deref() == Ok("1") => panic!("{e}"),
-            Err(e) => return eprintln!("skipped: {e}"),
-        }
+        let (databases, files) = (Databases::default(), Files::default());
+        let (_dir, recipes) = from("one");
+        databases.serve(&files, &recipes).await.unwrap();
         // As a cleaner of temporary files does.
-        let slot = databases.slot(&from);
-        let kept = slot
-            .kept
-            .lock()
-            .await
-            .built
-            .as_ref()
-            .unwrap()
-            .template
-            .clone();
-        std::fs::remove_dir_all(kept.dir()).unwrap();
-        let pg = databases.serve(&from).await.unwrap();
-        pg.query("cart", "SELECT n FROM t").await.unwrap();
-        pg.stop().await.unwrap();
+        let built = files.built.lock().unwrap()[0].clone();
+        std::fs::remove_dir_all(built).unwrap();
+        let server = databases.serve(&files, &recipes).await.unwrap();
+        assert_eq!(read(&*server, "cart"), "one");
+        assert_eq!(files.built.lock().unwrap().len(), 2);
     }
 }

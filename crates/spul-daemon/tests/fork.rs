@@ -162,6 +162,13 @@ impl Engine for App {
         if s.fork.is_some() && name == "Gone" {
             return Err(Error::new(ErrorKind::NotFound, "no button \"Gone\""));
         }
+        // One that is not checked by its press, and one that is not pressed.
+        if name == "Stuck" {
+            self.log(s, format!("check {name}"));
+        }
+        if name == "Stuck" || name == "Off" {
+            return Err(Error::new(ErrorKind::NotActionable, "it is not checked"));
+        }
         self.log(s, format!("tap {name}"));
         Ok(ActPerformResult {
             outcome: Outcome::Pass,
@@ -173,6 +180,7 @@ impl Engine for App {
             },
             bytes: None,
             handles: None,
+            downloads: None,
         })
     }
 
@@ -217,7 +225,10 @@ impl Engine for App {
                 run: q.run.clone(),
                 cause: None,
                 origin: None,
-                body: json!({ "what": what }),
+                body: match what.starts_with("check ") {
+                    true => json!({ "what": what, "intent": "check" }),
+                    false => json!({ "what": what }),
+                },
             })
             .collect())
     }
@@ -1142,4 +1153,48 @@ async fn a_mount_that_failed_still_changed_the_page_so_a_fork_replays_it() {
     assert_eq!(f["replayed"], 2, "{f}");
     let log = engine.events.lock().unwrap()[f["run"].as_str().unwrap()].clone();
     assert_eq!(log, ["mount Broken", "tap Retry"]);
+}
+
+#[tokio::test]
+async fn an_action_that_failed_after_its_press_is_replayed_and_not_promoted() {
+    let engine = App::default();
+    let daemon = Daemon::new(engine.clone());
+    let r = call(
+        &daemon,
+        Method::SessionNew,
+        json!({"capabilities": ["fork", "promote"]}),
+    )
+    .await
+    .unwrap();
+    let s = &r["session"];
+    let act = |intent: &str, name: &str| {
+        let locator = json!({"role": "checkbox", "name": name});
+        let params = json!({"session": s, "intent": intent, "locator": locator});
+        call(&daemon, Method::ActPerform, params)
+    };
+    // Nothing was pressed, so there is nothing to repeat.
+    act("check", "Off").await.unwrap_err();
+    act("tap", "Before").await.unwrap();
+    promote(&daemon, s, "taps").await.unwrap();
+
+    act("check", "Stuck").await.unwrap_err();
+    act("tap", "After").await.unwrap();
+    let e = promote(&daemon, s, "checks").await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
+    assert!(e.message.contains("check"), "{}", e.message);
+    assert!(e.message.contains("Stuck"), "{}", e.message);
+    call(&daemon, Method::SessionEnd, json!({"session": s}))
+        .await
+        .unwrap();
+
+    let f = call(
+        &daemon,
+        Method::SessionFork,
+        json!({"run": r["run"], "seq": 2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f["replayed"], 3, "{f}");
+    let log = engine.events.lock().unwrap()[f["run"].as_str().unwrap()].clone();
+    assert_eq!(log, ["tap Before", "check Stuck", "tap After"]);
 }

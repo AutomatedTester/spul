@@ -686,7 +686,12 @@ fn sender(requests: &str) -> String {
 /// `taped`: each a method, a path, the request's body and its media type.
 /// Each answer is its entry's index. `tapes` is the `[world]`'s.
 fn sending(requests: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
-    let page = page_fixture("page", "http://app.test/", &sender(requests));
+    with_tape(&sender(requests), tapes, taped)
+}
+
+/// A page whose test `sends` has a tape of these requests.
+fn with_tape(html: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
+    let page = page_fixture("page", "http://app.test/", html);
     let dir = repo(&format!("{tapes}\n{page}"));
     let entries = taped.iter().enumerate();
     let entries: Vec<_> = entries
@@ -1233,6 +1238,100 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A browser hands an answer to the page a few kilobytes at a time, and how
+/// many a page finds when it looks is chance. In Firefox a quarter of these
+/// come whole by themselves. What a page does with a part can differ from what
+/// it does with the whole: React shows the rest of a page 300 ms later.
+#[tokio::test]
+async fn a_page_reads_an_answer_in_one_part() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><script>
+const sizes = async (stream) => {
+  const reader = stream.getReader(), parts = [];
+  for (let r; !(r = await reader.read()).done; ) parts.push(r.value.length);
+  return parts.join('+');
+};
+const ways = [
+  sizes,
+  (stream) => sizes(stream.pipeThrough(new TextDecoderStream())),
+  (stream) => sizes(stream.tee()[0]),
+];
+(async () => {
+  const seen = new Set();
+  for (let i = 0; i < 60; i++) seen.add(await ways[i % 3]((await fetch('/data')).body));
+  document.getElementById('out').textContent = `Came as ${[...seen].join(' or ')}`;
+})();
+</script>"#;
+    let world = format!(
+        "{}[world.fixtures.data]\nmatch = {{ url = \"http://app.test/data\" }}\n\
+         response = {{ body = \"{}\" }}\n",
+        page_fixture("page", "http://app.test/page", html),
+        "x".repeat(100_000),
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::parts", "http://app.test/page").await;
+    let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+    assert!(tree.to_string().contains("Came as 100000\""), "{tree}");
+}
+
+/// An answer from outside can be a stream that goes on, such as a chat's. The
+/// page shows it as it comes, and settles once it is over.
+#[tokio::test]
+async fn a_stream_from_outside_that_never_pauses_is_waited_for() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><script>
+(async () => {
+  const reader = (await fetch('/talk', { method: 'POST' })).body.getReader();
+  let words = 0, parts = 0;
+  for (let r; !(r = await reader.read()).done; parts++) words += r.value.length / 5;
+  document.getElementById('out').textContent = `${words} words, ${parts > 1 ? 'as they came' : 'at once'}`;
+})();
+</script>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let asks = String::from_utf8_lossy(&buf[..read]).into_owned();
+                let head = |kind: &str| {
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n\r\n")
+                };
+                if !asks.starts_with("POST /talk") {
+                    let page = head("text/html") + html;
+                    let _ = stream.write_all(page.as_bytes()).await;
+                    return;
+                }
+                let _ = stream.write_all(head("text/plain").as_bytes()).await;
+                // Thinks first, for less time than makes a stream silent.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                for _ in 0..20 {
+                    let _ = stream.write_all(b"word ").await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            });
+        }
+    });
+    let dir = repo("pass_through = [\"127.0.0.1:*\"]\n");
+    let c = Client::new(dir.path(), options, false);
+    let started = c
+        .ok(
+            Method::SessionNew,
+            json!({"test": "@x/app::talk", "capabilities": ["real_clock", "pass_through"]}),
+        )
+        .await;
+    let s = started["session"].as_str().unwrap().to_owned();
+    c.ok(Method::AppOpen, json!({"session": s, "url": url}))
+        .await;
+    let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+    assert!(
+        tree.to_string().contains("20 words, as they came"),
+        "{tree}"
+    );
+}
+
 /// The page takes the answers it only looks at the status of, those of two
 /// requests that are alike, one it copies, and those of a frame; what a worker
 /// asks for, no probe sees. There are five of each kind: if Spul waited in vain
@@ -1241,14 +1340,12 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
 async fn an_answer_goes_as_soon_as_the_page_has_done_with_the_one_before() {
     let Some(options) = browser() else { return };
     let html = r#"<p id="out">waiting</p><iframe src="/frame"></iframe><script>
-const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () => {
-  for (let i = 0; i < 5; i++) await fetch('http://app.test/value?worker' + i).catch(() => {});
-  postMessage('done');
+const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({ data }) => {
+  await fetch('http://app.test/value?worker' + data).catch(() => {});
+  postMessage(data);
 }`])));
 (async () => {
   const from = performance.now();
-  const work = new Promise((done) => (worker.onmessage = done));
-  worker.postMessage('go');
   const asks = [];
   for (let i = 0; i < 5; i++) {
     asks.push(fetch('/value?status' + i).then((r) => r.ok));
@@ -1256,7 +1353,14 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () =>
     asks.push(fetch('/value?copy' + i).then((r) => r.clone().json()));
     asks.push(fetch('/none?' + i).then((r) => r.status));
   }
-  await Promise.all([...asks, work]);
+  await Promise.all(asks);
+  // One at a time, and after the rest: a worker that is silent for two seconds
+  // is waited for no longer.
+  for (let i = 0; i < 5; i++) {
+    const said = new Promise((done) => (worker.onmessage = done));
+    worker.postMessage(i);
+    await said;
+  }
   const took = performance.now() - from;
   document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
 })();
@@ -1311,7 +1415,8 @@ Promise.all(asks).then(() => {
 /// A script can wait for what the gate answers only after it: a module for its
 /// imports, one in the page's text for the style sheet before it. Others never
 /// run, are asked for twice or come from a preload. If Spul waited in vain for
-/// one kind, that would take some seconds.
+/// one kind, each time would take the gate's `RESPONSE_GRACE`, a second. Most
+/// have to be quicker, as a busy machine can hold up any one of them.
 #[tokio::test]
 async fn no_kind_of_script_holds_up_the_answers_after_it() {
     let Some(options) = browser() else { return };
@@ -1357,12 +1462,13 @@ const kinds = {
 addEventListener('load', async () => {
   const slow = [];
   for (const [kind, run] of Object.entries(kinds)) {
-    const from = performance.now();
+    const took = [];
     for (let i = 1; i <= 5; i++) {
+      const from = performance.now();
       await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+      took.push(performance.now() - from);
     }
-    const took = performance.now() - from;
-    if (took > 2000) slow.push(`${kind} took ${took} ms`);
+    if (took.toSorted((a, b) => a - b)[2] > 900) slow.push(`${kind} took ${took.join(', ')} ms`);
   }
   document.getElementById('out').textContent = slow.join(', ') || 'Quick';
 });
@@ -1401,4 +1507,88 @@ addEventListener('load', async () => {
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
     c.is_quick(&s).await;
+}
+
+#[tokio::test]
+async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
+    let Some(options) = browser() else { return };
+    let origin = serve(page("/api/data?token=hidden")).await;
+    let dir = repo("[world.redact]\nquery = [\"token\"]\n");
+    let c = Client::new(dir.path(), options, true);
+    let (s, _) = c.open("@x/app::shows data", &format!("{origin}/")).await;
+    // Answered with a page, which is no JSON.
+    assert_eq!(c.says(&s, "Failed").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    let tape = std::fs::read_to_string(dir.path().join("app/tapes/shows-data.json")).unwrap();
+    assert!(
+        tape.contains("{app}/api/data?token=spul:redacted"),
+        "{tape}"
+    );
+
+    let c = Client::new(dir.path(), browser().unwrap(), false);
+    let (s, run) = c
+        .open("@x/app::shows data", "http://replayed.test:8123/")
+        .await;
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    let urls = c.network(&run).await;
+    let urls: Vec<_> = urls.iter().filter_map(|e| e["url"].as_str()).collect();
+    let data = "http://replayed.test:8123/api/data?token=spul:redacted";
+    assert!(urls.contains(&data), "{urls:?}");
+}
+
+/// Chrome asks for a page's icon some time after the page has loaded, so one
+/// run would have the request and the next not. What the page's own code
+/// fetches from there is recorded.
+#[tokio::test]
+async fn the_icon_that_a_page_names_is_the_browsers_to_ask_for() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg>\
+        <button onclick=\"fetch('/icon.svg').catch(() => {})\">Load</button>";
+    let icon = "[world.fixtures.icon]\nmatch = { url = \"http://app.test/icon.svg\" }\n\
+                response = { headers = { content-type = \"image/svg+xml\" }, body = \"<svg/>\" }\n";
+    // Nothing answers the second one's, which is no failure of the app.
+    for (more, taps) in [(icon, 1), ("", 0)] {
+        let dir = repo(&(page_fixture("page", "http://app.test/", html) + more));
+        let c = Client::new(dir.path(), options.clone(), false);
+        for waits in [0, 1] {
+            let (s, run) = c.open("@x/app::icon", "http://app.test/").await;
+            // Nothing says when the browser has asked.
+            tokio::time::sleep(Duration::from_secs(waits)).await;
+            for _ in 0..taps {
+                let tap = json!({
+                    "session": s, "intent": "tap",
+                    "locator": {"role": "button", "name": "Load"},
+                });
+                c.ok(Method::ActPerform, tap).await;
+            }
+            c.ok(Method::SessionEnd, json!({"session": s})).await;
+            let network = c.network(&run).await;
+            let asked = network.iter().filter(|e| {
+                e["phase"] == "request" && e["url"].as_str().unwrap().ends_with("/icon.svg")
+            });
+            assert_eq!(asked.count(), taps, "after {waits} s: {network:?}");
+            assert_eq!(c.outcome(&run), RunOutcome::Pass);
+        }
+    }
+}
+
+/// A tape has one answer for each time the page asked.
+#[tokio::test]
+async fn the_browsers_request_for_an_icon_leaves_the_tape_to_the_page() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg><p id=out></p><button onclick=\"\
+        fetch('/icon.svg').then((r) => r.text()).then((text) => out.textContent = 'Got ' + text)\
+        \">Load</button>";
+    let dir = with_tape(html, "", &[("GET", "/icon.svg", "", "")]);
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    // Nothing says when the browser has asked.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let load =
+        json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+    c.ok(Method::ActPerform, load).await;
+    assert_eq!(c.says(&s, "Got 0").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
 }

@@ -85,6 +85,20 @@ test("one that the browser never ends is said to go on", () => {
   assert.equal(ask("drag.ended"), true, "that was the last drag");
 });
 
+test("one that the browser ends with the button down was not dropped", () => {
+  const { starts, ends, ask } = page();
+  starts();
+  ends();
+  ask("drag.held");
+  ask("drag.released");
+  assert.equal(ask("drag.ended"), false);
+  // One that the page carries itself is its own affair.
+  starts(true);
+  ends();
+  ask("drag.held");
+  assert.equal(ask("drag.ended"), true);
+});
+
 test("one that the browser never ends is forgotten at the next press", () => {
   const { starts, presses, timers, busy, ask } = page();
   starts();

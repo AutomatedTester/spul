@@ -14,7 +14,7 @@
 // nothing may be thrown, nor anything that is the service's be changed.
 
 import { EventEmitter } from "node:events";
-import { inBackground } from "./clock.ts";
+import { inBackground, onRealTime } from "./clock.ts";
 import { parseTraceparent, type Trace } from "./http.ts";
 import { CARRIER_KEY, instrumentPgBoss, type BossProbe, type Carrier, type Database, type Manager, type PgBossClock } from "./pgboss.ts";
 
@@ -48,7 +48,10 @@ export function findPgBoss(probe: BossProbe, known: WeakSet<object>): void {
     if (!proto) return;
     if (found.has(proto)) setUp(made as Manager);
     if (making && !seen.has(proto) && names(proto) === REGISTRAR) startApart(proto);
-    if (making && DATABASE.every((name) => own(proto, name))) setUpDatabase(made, probe.own);
+    if (making && DATABASE.every((name) => own(proto, name))) {
+      if (probe.clock) waitForTurn(made as Database);
+      setUpDatabase(made, probe.own);
+    }
     // Each kind once, and what it extends: the service can extend `PgBoss`.
     for (let at: object | null = proto; at && at !== EventEmitter.prototype && !seen.has(at); at = Object.getPrototypeOf(at) as object | null) {
       if (isBoss(at) && own(at, "schedule")) {
@@ -133,7 +136,8 @@ function setUp(manager: Manager): void {
 
 /**
  * Has pg-boss's own connections wait on real time, as a database driver does:
- * moved on by an hour, the one that listens would be given up for dead.
+ * moved on by an hour, the one that listens would be given up for dead. Asked
+ * whether it is alive, it has a time to answer in that no clock is asked for.
  */
 function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): void {
   soon(() => {
@@ -141,12 +145,36 @@ function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): voi
     if (!clock || !isPgBossClock(clock)) return;
     db.clock = {
       now: clock.now,
-      setTimeout: (fn, ms) => real.setTimeout(fn, ms),
+      setTimeout: (fn, ms) => real.setTimeout(() => onRealTime(fn), ms),
       clearTimeout: (handle) => real.clearTimeout(handle as NodeJS.Timeout),
       setInterval: (fn, ms) => real.setInterval(fn, ms),
       clearInterval: (handle) => real.clearInterval(handle as NodeJS.Timeout),
     };
   });
+}
+
+/** A claim of the row where the parts of pg-boss say when each last did its work, unless it is locked. */
+const CLAIM = /(\.version\s+WHERE\s[^;]*?\sFOR NO KEY UPDATE) SKIP LOCKED/;
+
+/**
+ * Has each part of pg-boss wait for the others at the row where they say when
+ * they last did their work, as before 12.44.0. All that are due are so at once
+ * when the clock moves, and one that finds the row locked would come back a
+ * second later: by a clock that stands still again. Schedules look back a
+ * minute only, so their jobs would be lost.
+ *
+ * One that waited, and that another process was before, is told that it was
+ * not due: whether it was is from before it waited, and due but not its turn
+ * is how pg-boss knows a row that is locked, which it reports as an error.
+ */
+function waitForTurn(db: Database): void {
+  const { executeSql } = db;
+  db.executeSql = async function (this: Database, text, ...rest) {
+    const waiting = text.replace(CLAIM, "$1");
+    const result = await executeSql.call(this, waiting, ...rest);
+    if (waiting !== text) for (const row of result.rows) if (row.claimed === false) row.due = false;
+    return result;
+  };
 }
 
 type Call = (this: unknown, ...args: unknown[]) => unknown;

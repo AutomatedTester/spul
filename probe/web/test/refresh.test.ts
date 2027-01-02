@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseRefresh } from "../src/refresh.ts";
+
+test("a refresh says when, and where to, as browsers read it", () => {
+  for (const [content, want] of [
+    ["2", { ms: 2000, url: "" }],
+    [" 2.9 ", { ms: 2000, url: "" }],
+    [".5", { ms: 0, url: "" }],
+    ["0;url=/next", { ms: 0, url: "/next" }],
+    ["5; URL = '/a b' ignored", { ms: 5000, url: "/a b" }],
+    ['5, url="/quoted', { ms: 5000, url: "/quoted" }],
+    ["5 /bare", { ms: 5000, url: "/bare" }],
+    ["5; urls/list", { ms: 5000, url: "urls/list" }],
+    ["5;", { ms: 5000, url: "" }],
+    ["2147483;url=/late", { ms: 2147483000, url: "/late" }],
+    ["2147484;url=/never", undefined],
+    ["9999999999", undefined],
+    ["", undefined],
+    ["soon", undefined],
+    ["5x", undefined],
+  ] as const) {
+    assert.deepEqual(parseRefresh(content), want, content);
+  }
+});
