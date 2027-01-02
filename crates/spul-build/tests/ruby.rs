@@ -472,7 +472,11 @@ fn an_unknown_project_is_a_tool_error() {
 /// The names of the items of a run of the tests `pick` is for.
 fn picked(ruby: &Ruby, root: &Path, files: &[&str], names: Names) -> Vec<String> {
     let files = files.iter().map(|f| root.join(f)).collect();
-    let pick = Pick { files, names };
+    let pick = Pick {
+        files,
+        names,
+        ..Default::default()
+    };
     let items = ruby.test_picked(&["rb:cart".into()], "abc", &pick).unwrap();
     items.into_iter().map(|i| i.name).collect()
 }

@@ -112,9 +112,12 @@ const vitest = async (args, program) => {
   return [...flags, "--reporter=json", `--outputFile.json=${file()}`, ...(await vitestPick(args, program))];
 };
 
+// Both split their files the same way, once they know which they are.
+const part = () => (PICK.part ? [`--shard=${PICK.part.index + 1}/${PICK.part.of}`] : []);
+
 const vitestPick = async (args, program) => {
   if (!PICK) return [];
-  const flags = ["--passWithNoTests"];
+  const flags = ["--passWithNoTests", ...part()];
   if (PICK.pattern && !has(args, "-t", "--testNamePattern")) flags.push(`--testNamePattern=${PICK.pattern}`);
   if (PICK.files.length === 0) return flags;
   // The files the script names would run as well.
@@ -136,7 +139,7 @@ const jest = (args, program) => {
 
 const jestPick = (args, program) => {
   if (!PICK) return [];
-  const flags = ["--passWithNoTests"];
+  const flags = ["--passWithNoTests", ...part()];
   if (PICK.pattern && !has(args, "-t", "--testNamePattern")) flags.push(`--testNamePattern=${PICK.pattern}`);
   if (PICK.files.length === 0 || has(args, "--filter")) return flags;
   // Paths on the command line are patterns to Jest, and the script can have

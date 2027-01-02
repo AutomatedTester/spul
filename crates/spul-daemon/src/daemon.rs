@@ -20,7 +20,7 @@ use spul_protocol::{
         HandleReadParams, HttpSendParams, ItemOutcome, Method, NextCall, Node, Outcome,
         RequestListParams, RequestListResult, RunItem, RunPoint, RunResult, SentRequest,
         SessionClient, SessionForkParams, SessionForkResult, SessionNewParams, SessionNewResult,
-        SessionPromoteParams, SessionPromoteResult, SessionRef, SessionSnapshot,
+        SessionPromoteParams, SessionPromoteResult, SessionRef, SessionSnapshot, Shard,
         TimelineQueryParams, TreeGetParams, TreeOp,
     },
     timeline::{Event, Stream},
@@ -1488,6 +1488,12 @@ impl Daemon {
             }
             Method::TestRun => {
                 let params: spul_protocol::protocol::TestRunParams = decode(method, params)?;
+                if let Some(Shard { index, of }) = params.shard.filter(|s| s.index > s.of) {
+                    return Err(Error::new(
+                        ErrorKind::InvalidParams,
+                        format!("there is no shard {index}/{of}: the last is {of}/{of}"),
+                    ));
+                }
                 let budget = params.max_bytes;
                 let run = self.next_id("r");
                 let items = self.engine.test(&run, params).await?;

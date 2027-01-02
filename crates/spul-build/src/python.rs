@@ -1667,7 +1667,11 @@ mod tests {
     /// The names of the items of a run of `target`'s tests that `pick` is for.
     fn picked(root: &Path, target: &str, files: &[&str], names: Names) -> Vec<String> {
         let files = files.iter().map(|f| root.join(f)).collect();
-        let pick = Pick { files, names };
+        let pick = Pick {
+            files,
+            names,
+            ..Default::default()
+        };
         let items = Python::new(root).test_picked(&[target.into()], "abc", &pick);
         items.unwrap().into_iter().map(|i| i.name).collect()
     }

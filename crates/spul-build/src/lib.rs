@@ -179,6 +179,12 @@ pub trait BuildAdapter: Send + Sync {
     fn language(&self) -> pick::Language {
         pick::Language::JavaScript
     }
+    /// Whether [`test_picked`](Self::test_picked) can run the part of a
+    /// target's test files that falls to one of several machines. The tests
+    /// of one that cannot go whole to one of them.
+    fn splits(&self) -> bool {
+        false
+    }
     /// Runs the tests of one node, given as its targets, that `pick` is for,
     /// with its dependency hash as in
     /// [`test_hashed_nodes`](Self::test_hashed_nodes). What is not of them is

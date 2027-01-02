@@ -8,7 +8,7 @@ const { globSync, realpathSync, writeFileSync } = require("node:fs");
 const { join, relative, resolve, sep } = require("node:path");
 const { isMainThread } = require("node:worker_threads");
 const DIR = __DIR__;
-const { files, options, workers, byDefault } = __PICK__;
+const { files, part, options, workers, byDefault } = __PICK__;
 
 const real = (path) => {
   try {
@@ -51,11 +51,12 @@ if (flags) {
 if (process.env.NODE_TEST_CONTEXT || process.env.SPUL_IN_A_RUNNER) {
   // What a test starts is its own, and runs all its tests.
   process.env.NODE_OPTIONS = (process.env.NODE_OPTIONS ?? "").replace(options, "");
-} else if (isMainThread && within.length > 0 && runs && globSync) {
+} else if (isMainThread && (within.length > 0 || part) && runs && globSync) {
   const own = process.argv.slice(1);
   const patterns = own.length > 0 ? own : [`**/${TEST}`, "**/test/**/*.{js,mjs,cjs,ts,mts,cts}"];
   const found = globSync(patterns, { exclude: (f) => /(^|[\\/])node_modules([\\/]|$)/.test(typeof f === "string" ? f : f.name) });
-  const kept = [...new Set(found.map(real))].filter(picked).sort();
+  const all = [...new Set(found.map(real))].filter((f) => within.length === 0 || picked(f)).sort();
+  const kept = part ? all.filter((_, i) => i % part.of === part.index) : all;
   if (kept.length === 0) {
     writeFileSync(join(DIR, `${process.pid}.none`), "none");
     process.exit(0);

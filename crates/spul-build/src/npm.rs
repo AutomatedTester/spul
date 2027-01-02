@@ -164,6 +164,10 @@ impl BuildAdapter for Npm {
         Ok(tested.map(place).collect())
     }
 
+    fn splits(&self) -> bool {
+        true
+    }
+
     fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
         self.test_at(targets, Some(hash), Some(pick), &self.plan()?)
     }
@@ -710,6 +714,11 @@ impl Npm {
                     (reports, out, found) = self.run_tests(script, p, dep_hash, asked)?;
                 }
                 let failed = !out.status.success();
+                if found.is_empty() && !reports.any() && !failed && pick.is_part_only() {
+                    // What it runs cannot be split, so each part ran it all.
+                    items.push(item(t, ItemOutcome::Pass, None));
+                    continue;
+                }
                 if found.is_empty() && !reports.any() && !failed {
                     return Err(ToolError::NotImplemented(
                         "running some of the tests of a package whose `test` script starts \
@@ -946,8 +955,10 @@ impl Reports {
             .map(|f| f.to_string_lossy())
             .collect();
         let pattern = pick.and_then(|(_, pattern)| pattern);
+        let part = pick.and_then(|(pick, _)| pick.part);
+        let part = part.map(|p| serde_json::json!({ "index": p.index, "of": p.of }));
         let asked =
-            pick.map(|_| serde_json::json!({ "files": files, "pattern": pattern.unwrap_or("") }));
+            pick.map(|_| serde_json::json!({ "files": files, "pattern": pattern.unwrap_or(""), "part": part }));
         let asked = serde_json::to_value(asked).unwrap_or_default();
         let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
         let path = dir.join("pick.cjs");
@@ -972,6 +983,7 @@ impl Reports {
             )?;
             let node = serde_json::json!({
                 "files": files,
+                "part": part,
                 "options": options,
                 "workers": workers,
                 "byDefault": workers::by_default(),

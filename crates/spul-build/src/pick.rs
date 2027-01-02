@@ -18,6 +18,16 @@ pub struct Pick {
     /// their whole paths. Any, when empty.
     pub files: Vec<PathBuf>,
     pub names: Names,
+    /// The part of those files that is this machine's. All, when absent.
+    pub part: Option<Part>,
+}
+
+/// One of several parts of a target's test files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Which, from 0.
+    pub index: usize,
+    pub of: usize,
 }
 
 /// What a picked test is called.
@@ -73,6 +83,11 @@ pub(crate) fn covers_too_little(out: &Output) -> bool {
 const MOST: usize = 8_000;
 
 impl Pick {
+    /// Whether it is for a part of the files, whatever they have.
+    pub(crate) fn is_part_only(&self) -> bool {
+        self.part.is_some() && self.files.is_empty() && self.names == Names::Any
+    }
+
     /// Whether a test in `file` can be one of them.
     pub fn keeps_file(&self, file: &Path) -> bool {
         self.files.is_empty() || self.files.iter().any(|f| file.starts_with(f))
@@ -384,6 +399,7 @@ mod tests {
         Pick {
             files: vec![],
             names: Names::Containing(text.into()),
+            ..Default::default()
         }
     }
 
@@ -430,6 +446,7 @@ mod tests {
         let exactly = Pick {
             files: vec![],
             names: Names::Exactly(vec!["shop::b > c".into(), "shop::a".into()]),
+            ..Default::default()
         };
         assert_eq!(
             exactly.pattern("shop").as_deref(),

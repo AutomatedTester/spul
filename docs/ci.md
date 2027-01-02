@@ -155,24 +155,45 @@ npx spul ci
 
 ## Sharing the work between machines
 
-`--filter` builds and tests only the targets whose id has a text in it, such as
-`npm:@acme/shop`. The first lines that `spul ci` prints, of the build, have the
-ids. Give each machine a part, and let one take the rest, so that a package you
-add later is tested as well:
+`--shard 1/4` builds everything and runs a quarter of the tests. Give each of four
+machines its own quarter:
 
 ```yaml
     strategy:
       fail-fast: false
       matrix:
+        part: [1, 2, 3, 4]
+```
+
+Then run `npx spul ci --shard ${{ matrix.part }}/4`, and put `${{ matrix.part }}` in the
+name of the recording and in each cache key, after `spul-`:
+`spul-${{ matrix.part }}-${{ github.sha }}`, and `spul-${{ matrix.part }}-` in
+`restore-keys`.
+
+- The test files that Node.js's own runner, Vitest and Jest run are shared out one
+  by one. The tests in one file stay together.
+- The tests of a component stay together, and so do those of a Python, Ruby or Rust
+  project: one machine runs them all.
+- A `test` script that starts another runner is run whole by each machine, as Spul
+  cannot share it out.
+- A machine that gets no tests passes, and says `none of the tests to run are in this
+  part`.
+
+Before you add machines, see whether one is used well: [`--workers`](adopting.md#tests-run-side-by-side)
+says how many test files it runs at once.
+
+To choose yourself what each machine does, use `--filter`. It builds and tests only
+the targets whose id has a text in it, such as `npm:@acme/shop`. The first lines that
+`spul ci` prints, of the build, have the ids. Let one machine take the rest, so that a
+package you add later is tested as well:
+
+```yaml
         include:
           - { part: shop, filter: "npm:@acme/shop" }
           - { part: rest, filter: "!npm:@acme/shop" }
 ```
 
-Then run `npx spul ci --filter "${{ matrix.filter }}"`, and put
-`${{ matrix.part }}` in the name of the recording and in each cache key, after
-`spul-`: `spul-${{ matrix.part }}-${{ github.sha }}`, and
-`spul-${{ matrix.part }}-` in `restore-keys`.
+The step is then `npx spul ci --filter "${{ matrix.filter }}"`.
 
 The same works for a second browser, with `SPUL_BROWSER: ${{ matrix.browser }}` in
 the step's `env`. A run in one browser is only compared with runs in the same one.

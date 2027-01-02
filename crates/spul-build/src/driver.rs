@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use spul_protocol::{
     codes::ErrorCode,
     protocol::{
-        BuildRunParams, ItemOutcome, Outcome, RunItem, RunResult, Selection, SnapshotKey,
+        BuildRunParams, ItemOutcome, Outcome, RunItem, RunResult, Selection, Shard, SnapshotKey,
         TestRunParams,
     },
     services::{Database, Service, ServicesConfig, Slice},
@@ -23,10 +23,10 @@ use crate::components::Components;
 use crate::graph::Graph;
 use crate::lead::Lead;
 use crate::npm::Npm;
-use crate::pick::{self, Language, Names, Pick};
+use crate::pick::{self, Language, Names, Part, Pick};
 use crate::python::Python;
 use crate::ruby::Ruby;
-use crate::{files, services, world, BuildAdapter, Commands, Target};
+use crate::{files, services, world, BuildAdapter, Commands, Target, Timed};
 
 /// What one build or test call did.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,11 +344,16 @@ impl Driver {
     /// tests. Such a run builds only what has changed, runs no static check,
     /// and reports nothing of the other tests. A target whose picked tests
     /// pass has not passed by that; one that fails has failed.
+    ///
+    /// `shard` picks a part of the test files of each target that has an
+    /// adapter which can, and some of the other targets whole. Between them
+    /// the parts also run each static check once.
     pub fn test(&self, params: &TestRunParams) -> ToolResult<Report> {
         let filter = Filter::new(params.filter.as_deref().unwrap_or_default());
         let (graph, owner) = self.plan()?;
         let mut results = self.load();
         let picking = self.picking(params, &results, &owner)?;
+        let mut sharing = params.shard.map(Sharing::new).transpose()?;
         let workers = params.workers.and_then(|n| NonZeroUsize::try_from(n).ok());
         self.adapters.iter().for_each(|a| a.set_workers(workers));
         // What the filter keeps, by adapter.
@@ -359,6 +364,8 @@ impl Driver {
         // The nodes to run, by wave and adapter, each with the slot it
         // fills.
         let mut waves: [Wave; 2] = Default::default();
+        // What to run of a node that not all of is asked for, by its slot.
+        let mut picks: BTreeMap<usize, Pick> = BTreeMap::new();
         for node in graph.nodes() {
             // A world node has no tests; it reruns its dependents' instead.
             let Some(adapter) = node.members.iter().find_map(|m| owner.get(m)).copied() else {
@@ -367,13 +374,31 @@ impl Driver {
             if !filter.keeps(node.members.iter().map(String::as_str)) {
                 continue;
             }
-            if picking.as_ref().is_some_and(|p| p.of(node).is_none()) {
-                continue;
-            }
-            for member in &node.members {
-                if let Some(owner) = owner.get(member) {
-                    kept.entry(*owner).or_default().push(member.clone());
+            let mut pick = match &picking {
+                None => None,
+                Some(picking) => match picking.of(node) {
+                    None => continue,
+                    of => of,
+                },
+            };
+            let (share, checks) = match &mut sharing {
+                None => (Share::All, true),
+                Some(sharing) => sharing.next(self.adapters[adapter].splits()),
+            };
+            if checks {
+                for member in &node.members {
+                    if let Some(owner) = owner.get(member) {
+                        kept.entry(*owner).or_default().push(member.clone());
+                    }
                 }
+            }
+            match share {
+                Share::None => continue,
+                Share::All => {}
+                Share::Part(part) => pick.get_or_insert_with(Pick::default).part = Some(part),
+            }
+            if let Some(pick) = pick {
+                picks.insert(slots.len(), pick);
             }
             if params.selection == Selection::Affected {
                 if let Some(last) = results
@@ -404,7 +429,7 @@ impl Driver {
                 .push((slots.len(), node));
             slots.push(None);
         }
-        if kept.is_empty() {
+        if kept.is_empty() && sharing.as_ref().map_or(true, Sharing::is_empty) {
             if let Some(picking) = &picking {
                 return Err(picking.found_nothing(&results));
             }
@@ -461,26 +486,31 @@ impl Driver {
                         }
                         let hashes: Vec<String> =
                             nodes.iter().map(|(_, n)| n.hash.clone()).collect();
-                        let picks: Option<Vec<Pick>> = picking
-                            .as_ref()
-                            .map(|p| nodes.iter().filter_map(|(_, n)| p.of(n)).collect());
-                        let handle = scope.spawn(move || {
-                            let members: Vec<&[String]> = owned.iter().map(Vec::as_slice).collect();
-                            let hashes: Vec<&str> = hashes.iter().map(String::as_str).collect();
-                            if let Some(picks) = picks {
-                                let nodes = members.iter().zip(&hashes).zip(&picks);
-                                return nodes
-                                    .map(|((m, hash), pick)| {
-                                        // All of them is as without a pick.
-                                        if *pick == Pick::default() {
-                                            let mut ran = adapter.test_timed_nodes(&[*m], &[*hash]);
-                                            return ran.remove(0);
-                                        }
-                                        (adapter.test_picked(m, hash, pick), None)
-                                    })
-                                    .collect();
+                        // All of them is as without a pick.
+                        let picks: Vec<Option<Pick>> = nodes
+                            .iter()
+                            .map(|(slot, _)| picks.get(slot).filter(|p| **p != Pick::default()))
+                            .map(Option::<&Pick>::cloned)
+                            .collect();
+                        let handle = scope.spawn(move || -> Vec<Timed> {
+                            let hashes = hashes.iter().map(String::as_str);
+                            let members = owned.iter().map(Vec::as_slice);
+                            let nodes: Vec<_> = members.zip(hashes).zip(picks).collect();
+                            // Those to run whole go to the adapter together.
+                            let whole = nodes.iter().filter(|(_, pick)| pick.is_none());
+                            let (members, hashes): (Vec<_>, Vec<_>) =
+                                whole.map(|(node, _)| *node).unzip();
+                            let mut whole = if members.is_empty() {
+                                Vec::new()
+                            } else {
+                                adapter.test_timed_nodes(&members, &hashes)
                             }
-                            adapter.test_timed_nodes(&members, &hashes)
+                            .into_iter();
+                            let ran = nodes.iter().map_while(|((m, hash), pick)| match pick {
+                                Some(pick) => Some((adapter.test_picked(m, hash, pick), None)),
+                                None => whole.next(),
+                            });
+                            ran.collect()
                         });
                         (adapter, nodes, handle)
                     })
@@ -514,7 +544,7 @@ impl Driver {
                             failed.insert(node.id.clone(), i.name.clone());
                         }
                     }
-                    if let Some(picking) = &picking {
+                    if let Some(pick) = picks.get(&slot) {
                         if matches!(found, Err(ToolError::NotImplemented(_))) {
                             unpicked.push(slot);
                         } else {
@@ -522,7 +552,7 @@ impl Driver {
                         }
                         let found = found.unwrap_or_else(|e| vec![tool_error(&node.id, &e)]);
                         if !unpicked.contains(&slot) {
-                            results.picked(node, &found, picking.of(node).as_ref());
+                            results.picked(node, &found, pick);
                         }
                         slots[slot] = Some(found);
                         continue;
@@ -585,7 +615,8 @@ impl Driver {
         if let Some(picking) = &picking {
             picking.narrow(&mut items);
             if items.is_empty() {
-                return Err(picking.found_nothing(&results));
+                let nothing = sharing.and_then(|s| s.nothing());
+                items.push(nothing.ok_or_else(|| picking.found_nothing(&results))?);
             }
             return Ok(Report::from_items(items));
         }
@@ -596,7 +627,8 @@ impl Driver {
                 if let Some(targets) = kept.get(&index) {
                     found.push(adapter.check_targets(targets));
                 }
-                if filter.keeps_shared_checks() {
+                if filter.keeps_shared_checks() && sharing.as_ref().map_or(true, Sharing::is_first)
+                {
                     found.push(adapter.check());
                 }
                 for found in found {
@@ -606,6 +638,9 @@ impl Driver {
                     }
                 }
             }
+        }
+        if items.is_empty() {
+            items.extend(sharing.and_then(|s| s.nothing()));
         }
         Ok(Report::from_items(items))
     }
@@ -784,6 +819,87 @@ impl Driver {
     }
 }
 
+/// Deals the tests of a run out to its parts, each of which sees the same
+/// targets in the same order.
+struct Sharing {
+    part: Part,
+    /// How many targets were dealt out file by file, and whole.
+    split: usize,
+    whole: usize,
+}
+
+/// What of a target a part has.
+enum Share {
+    All,
+    /// Some of its test files.
+    Part(Part),
+    None,
+}
+
+impl Sharing {
+    fn new(shard: Shard) -> ToolResult<Sharing> {
+        let (index, of) = (shard.index.get(), shard.of.get());
+        if index > of {
+            let why = format!("there is no shard {index}/{of}: the last is {of}/{of}");
+            return Err(ToolError::Internal(why));
+        }
+        Ok(Sharing {
+            part: Part {
+                index: index as usize - 1,
+                of: of as usize,
+            },
+            split: 0,
+            whole: 0,
+        })
+    }
+
+    /// What this part has of the next target, and whether it runs that one's
+    /// static checks. A target that `splits` starts at another part than the
+    /// one before it, so that targets with few files do not all go to the
+    /// first.
+    fn next(&mut self, splits: bool) -> (Share, bool) {
+        let Part { index, of } = self.part;
+        let dealt = if splits {
+            &mut self.split
+        } else {
+            &mut self.whole
+        };
+        let first = *dealt % of;
+        *dealt += 1;
+        let share = match splits {
+            _ if of == 1 => Share::All,
+            true => Share::Part(Part {
+                index: (index + of - first) % of,
+                of,
+            }),
+            false if first == index => Share::All,
+            false => Share::None,
+        };
+        (share, first == index)
+    }
+
+    /// Whether this part runs the checks that are of no one target.
+    fn is_first(&self) -> bool {
+        self.part.index == 0
+    }
+
+    /// Whether there was nothing to share.
+    fn is_empty(&self) -> bool {
+        self.split + self.whole == 0
+    }
+
+    /// What a part says that has no tests, where another can have some.
+    fn nothing(&self) -> Option<RunItem> {
+        let Part { index, of } = self.part;
+        (!self.is_empty()).then(|| RunItem {
+            name: format!("shard {}/{of}", index + 1),
+            outcome: ItemOutcome::Skipped,
+            reason: Some("none of the tests to run are in this part".into()),
+            error_code: None,
+        })
+    }
+}
+
 /// What a run picks of the targets' tests.
 struct Picking {
     /// The targets a whole name is of.
@@ -823,7 +939,8 @@ impl Picking {
                 }
             }
         };
-        Some(Pick { files, names })
+        let part = None;
+        Some(Pick { files, names, part })
     }
 
     /// Whether the targets it is for were asked for, and not looked through
@@ -1216,17 +1333,15 @@ impl Results {
     /// Remembers what those of `node`'s tests that `pick` is for did. That
     /// they passed is no pass of the node's, but a failure is one: its tests
     /// run again on the same inputs.
-    fn picked(&mut self, node: &crate::graph::Node, items: &[RunItem], pick: Option<&Pick>) {
+    fn picked(&mut self, node: &crate::graph::Node, items: &[RunItem], pick: &Pick) {
         let failed = failures(items);
         let failing = self.failing.entry(node.id.clone()).or_default();
         // What failed as a whole before has now run, where all of it has.
-        let all = pick.is_some_and(|p| *p == Pick::default());
+        let all = *pick == Pick::default();
         // One that was looked for everywhere and not found is gone.
-        let sought = |name: &String| match pick {
-            Some(Pick { files, names }) if files.is_empty() => {
-                matches!(names, Names::Exactly(names) if names.contains(name))
-            }
-            _ => false,
+        let everywhere = pick.files.is_empty() && pick.part.is_none();
+        let sought = |name: &String| {
+            everywhere && matches!(&pick.names, Names::Exactly(names) if names.contains(name))
         };
         failing.retain(|n| !all && !sought(n) && !items.iter().any(|i| i.name == *n));
         failing.extend(failed.iter().cloned());

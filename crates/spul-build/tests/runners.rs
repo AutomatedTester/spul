@@ -8,7 +8,7 @@ use std::path::Path;
 
 use spul_build::{
     npm::Npm,
-    pick::{Names, Pick},
+    pick::{Names, Part, Pick},
     BuildAdapter,
 };
 use spul_protocol::protocol::ItemOutcome::{self, Fail, Pass, Skipped};
@@ -362,6 +362,7 @@ fn picked(root: &Path, files: &[&str], name: Option<&str>) -> (String, Vec<Strin
     let pick = Pick {
         files: files.iter().map(|f| root.join(f)).collect(),
         names: name.map_or(Names::Any, |n| Names::Containing(n.into())),
+        part: None,
     };
     let items = Npm::new(root).test_picked(&["npm:app".into()], "abc", &pick);
     let names = items.unwrap().into_iter().map(|i| i.name).collect();
@@ -477,5 +478,35 @@ fn vitest_and_jest_take_the_run_s_count_in_place_of_the_script_s() {
             "{own}: {args:?}"
         );
         assert_eq!(args.len(), 4, "{own}: {args:?}");
+    }
+}
+
+#[test]
+fn vitest_and_jest_are_told_which_part_is_theirs() {
+    for (runner_at, flag, files) in [
+        (
+            VITEST,
+            "--outputFile.json",
+            "node_modules/vitest/package.json",
+        ),
+        (JEST, "--outputFile", "node_modules/jest/package.json"),
+    ] {
+        let t = app(
+            &format!("node {runner_at} src"),
+            &[
+                (runner_at, &runner(flag, PASSES)),
+                (files, r#"{"type":"module","version":"30.0.0"}"#),
+            ],
+        );
+        let pick = Pick {
+            part: Some(Part { index: 1, of: 4 }),
+            ..Default::default()
+        };
+        let npm = Npm::new(t.path());
+        npm.test_picked(&["npm:app".into()], "abc", &pick).unwrap();
+        let args: Vec<String> = serde_json::from_str(&args(t.path()).pop().unwrap()).unwrap();
+        assert!(args.contains(&"--shard=2/4".to_string()), "{args:?}");
+        // A part can be empty: there can be more machines than files.
+        assert!(args.contains(&"--passWithNoTests".to_string()), "{args:?}");
     }
 }

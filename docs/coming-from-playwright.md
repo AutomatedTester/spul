@@ -332,6 +332,7 @@ shopTest("adds to the basket", async (shop) => {
 | `npx playwright test --last-failed` | `npx spul test --last-failed` |
 | `npx playwright test --headed` | `npx spul test --headed` |
 | `npx playwright test --workers 4` | `npx spul test --workers 4`. Tests in one file run in order, as Playwright's do without `fullyParallel` |
+| `npx playwright test --shard 1/4` | `npx spul test --shard 1/4`, or `npx spul ci --shard 1/4`: see [Spul in CI](ci.md#sharing-the-work-between-machines) |
 | `launchOptions.slowMo` | `npx spul test --headed --slow 500`, in milliseconds |
 | `projects`, for two browsers | A run for each: `npx spul test`, and `SPUL_BROWSER=firefox npx spul test` |
 | `viewport`, `locale`, `timezoneId` | `device = { viewport = { width = 390, height = 844 } }` in `[world]`, with `locale` and `timezone` |

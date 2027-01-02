@@ -38,7 +38,7 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         Capability, DivergeOutcome, DivergeParams, DivergeResult, Error, ErrorKind,
-        GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, TimelineQueryResult,
+        GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, Shard, TimelineQueryResult,
     },
     timeline::Stream,
 };
@@ -141,6 +141,10 @@ enum Command {
         /// machine has cores. With --headed, 1.
         #[arg(long, value_name = "N")]
         workers: Option<NonZeroU32>,
+        /// Run only one of several parts of the tests, so that as many
+        /// machines can share them: 2/4 is the second of four.
+        #[arg(long, value_name = "PART/PARTS", value_parser = parse_shard)]
+        shard: Option<Shard>,
         #[command(flatten)]
         window: window::Window,
         #[command(flatten)]
@@ -156,6 +160,10 @@ enum Command {
         /// How many test files run at once. Read as `spul test --workers`.
         #[arg(long, value_name = "N")]
         workers: Option<NonZeroU32>,
+        /// Build everything, and test only one of several parts. Read as
+        /// `spul test --shard`. Each static check runs in one of them.
+        #[arg(long, value_name = "PART/PARTS", value_parser = parse_shard)]
+        shard: Option<Shard>,
         #[command(flatten)]
         daemon: DaemonArg,
     },
@@ -365,6 +373,15 @@ fn parse_daemon_url(s: &str) -> Result<String, String> {
             "expected a ws:// or wss:// URL, such as ws://127.0.0.1:7777, not {s:?}"
         ))
     }
+}
+
+/// A part of the tests, such as `2/4`.
+fn parse_shard(text: &str) -> Result<Shard, String> {
+    let shard = text.split_once('/').and_then(|(index, of)| {
+        let (index, of) = (index.parse().ok()?, of.parse().ok()?);
+        (index <= of).then_some(Shard { index, of })
+    });
+    shard.ok_or_else(|| "write which part, and of how many, such as 1/4 to 4/4".into())
 }
 
 fn parse_stream(s: &str) -> Result<Stream, String> {
@@ -785,6 +802,7 @@ async fn main() -> ExitCode {
             affected,
             filter,
             workers,
+            shard,
             window,
             daemon,
         } => {
@@ -827,6 +845,9 @@ async fn main() -> ExitCode {
             if let Some(workers) = workers.or(one) {
                 params["workers"] = json!(workers);
             }
+            if let Some(shard) = shard {
+                params["shard"] = json!(shard);
+            }
             client_run_in(daemon, window, |mut c| async move {
                 run(&mut c, "test", Method::TestRun, params).await
             })
@@ -835,6 +856,7 @@ async fn main() -> ExitCode {
         Command::Ci {
             filter,
             workers,
+            shard,
             daemon,
         } => {
             let mut build = json!({});
@@ -845,6 +867,9 @@ async fn main() -> ExitCode {
             }
             if let Some(workers) = workers {
                 params["workers"] = json!(workers);
+            }
+            if let Some(shard) = shard {
+                params["shard"] = json!(shard);
             }
             client_run(daemon, |mut c| async move {
                 let built = run(&mut c, "build", Method::BuildRun, build).await?;
