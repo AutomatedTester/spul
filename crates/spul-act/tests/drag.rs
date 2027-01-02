@@ -387,7 +387,7 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
             "in a frame" => {
                 let error = first.unwrap_err();
                 assert_eq!(error.data.kind, ErrorKind::ToolError);
-                assert!(error.message.contains("scrolled the page"), "{error:?}");
+                assert!(error.message.contains("the page moved"), "{error:?}");
                 vec![]
             }
             _ => vec!["dropped"],
@@ -402,6 +402,38 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
             [dropped, vec!["dropped"]].concat(),
             "{place}"
         );
+        page.close().await;
+    }
+}
+
+/// Pages that move as a drag comes over what to drop it on.
+#[tokio::test]
+async fn a_page_that_moves_under_a_drag_gets_its_drop() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    let tall = edge("height: 160px !important; position: absolute");
+    let pushes = "let pad = 0; addEventListener('dragover', () => {
+           document.body.style.paddingTop = `${pad += 4}px`; }); bin.ondragover =";
+    for (why, html) in [
+        // By a few pixels at a time, and the mouse stays over it.
+        ("a little", tall.replace("bin.ondragover =", pushes)),
+        // What is dragged moves first, and by itself.
+        (
+            "the item first",
+            edge("position: absolute").replace(
+                "bin.ondragenter = () => {",
+                "bin.ondragenter = () => { item.style.marginLeft = '40px';",
+            ),
+        ),
+    ] {
+        let Some(page) = Page::open(&html).await else {
+            return;
+        };
+        page.act(drag(by("button", "Item"), by("button", "Bin")))
+            .await
+            .unwrap();
+        assert_eq!(page.log().await, ["dropped"], "{why}");
         page.close().await;
     }
 }
