@@ -1401,7 +1401,7 @@ fn a_component_depends_on_the_repositorys_packages_it_imports() {
     let t = repo_with_packages();
     let mut deps = Components::new(t.path()).targets().unwrap()[0].deps.clone();
     deps.sort();
-    assert_eq!(deps, ["npm:@acme/design", "npm:@acme/text"]);
+    assert_eq!(deps, ["npm:@acme/design", "npm:@acme/text", "world:table"]);
 }
 
 #[test]
