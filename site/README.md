@@ -30,7 +30,8 @@ npm test           # reads dist, so build first
 
 A statement on the home page names a file in this repository and words in it. A
 test fails when they are gone, so change both together. A statement that is not
-true yet says what it `awaits`, and `npm run ready` fails until none does: run it
+true yet says what it `awaits`, and `npm run ready` fails until none does. One
+about a package names it in `onNpm`, and `npm run ready` asks npm for it. Run it
 before the site goes live.
 
 The numbers page is built from a copy of the speed records, so that a build needs
@@ -62,3 +63,27 @@ root. The rules for tests are in [AGENTS.md](../AGENTS.md).
 
 `spul ci --filter npm:spul-site,npm:@spul/site-suite` builds, checks and tests it
 all, as CI does.
+
+## Publishing it
+
+The workflow [Publish the website](../.github/workflows/site-publish.yml) is
+started by hand, on `trunk`. It runs `npm run ready`, takes the newest speed
+records, builds and tests the site, and puts those files on GitHub Pages. Start it
+again to publish a change: a merge does not.
+
+The repository and the domain need this once, in this order:
+
+1. Verify `spul.dev` in the organisation's settings, under Pages, so that nobody
+   else can serve a site from it.
+2. In the repository's settings, under Environments, make `github-pages` if it is
+   not there. Name who has to approve each time, allow only `trunk`, and do not let
+   administrators bypass it. This is what keeps another branch from publishing.
+3. Under Pages, choose GitHub Actions as the source, and give `spul.dev` as the
+   custom domain. Without it, the site would be below `/spul/`, and its links would
+   lead nowhere.
+4. At the domain's DNS, add [GitHub's addresses][dns] for `spul.dev`, and a `CNAME`
+   from `www` to `spul-dev.github.io`. At Cloudflare, set each to "DNS only".
+5. Enforce HTTPS under Pages, once GitHub offers it. Browsers open a `.dev`
+   address in no other way.
+
+[dns]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site

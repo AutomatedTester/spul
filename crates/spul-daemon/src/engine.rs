@@ -16,8 +16,8 @@ use spul_protocol::{
         ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
         DivergeResult, Error, GraphGapsParams, GraphGapsResult, HttpSendParams, HttpSendResult,
         Node, ProbeAccess, RequestListParams, RunItem, SessionClient, SessionPromoteParams,
-        SessionSnapshot, SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, TestRunParams,
-        TimelineQueryParams,
+        SessionSnapshot, SnapshotInfo, SnapshotReportParams, SnapshotRestoreParams,
+        SnapshotSaveParams, TestRunParams, TimelineQueryParams,
     },
     timeline::{AnsweredBy, Event, NetworkPhase},
     tool::ToolError,
@@ -252,6 +252,12 @@ pub trait Engine: Send + Sync + 'static {
         _: SnapshotRestoreParams,
     ) -> EngineResult<SnapshotInfo> {
         ni("snapshot.restore")
+    }
+
+    /// How the session's check of its test's snapshot went, or that the
+    /// setup function that builds it failed.
+    async fn snapshot_report(&self, _: &Session, _: SnapshotReportParams) -> EngineResult<()> {
+        ni("snapshot.report")
     }
 
     /// Sends the app a lifecycle event and answers once it settles.

@@ -1,1 +1,1 @@
-{"id":"sha256:abababababababababababababababababababababababababababababababab","name":"cart-with-3-items","blob":"sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","bytes":2,"databases":[{"name":"checkout","inputs":"sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713","template":"spul_abababababababab_0"}]}
+{"id": "sha256:c2ce46b9cb048f38625e842ff9a07a3e6e643a637654ded4c5b5d556bf6a7a4d", "name": "signed-in", "blob": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "bytes": 212, "databases": ["shop"]}

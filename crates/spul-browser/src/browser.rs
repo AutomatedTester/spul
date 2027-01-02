@@ -1104,6 +1104,7 @@ pub struct Tab {
     history: History,
     left: Leftovers,
     touch: std::sync::atomic::AtomicBool,
+    workers: Mutex<offline::Workers>,
     closed: bool,
 }
 
@@ -1189,6 +1190,7 @@ impl Browser {
             input: crate::input::Router::of(&self.bidi, &user_context),
             dialogs: FileDialogs::of(&self.bidi, &user_context),
             history: History::of(self.kind),
+            workers: Mutex::new(offline::Workers::of(&self.bidi, &user_context)),
             user_context,
             context: String::new(),
             left: Leftovers::default(),
@@ -1204,6 +1206,7 @@ impl Browser {
         // One command, not two: Firefox takes about 10 ms over each.
         let mut events = session_events(self.kind);
         events.push(CONTEXT_CREATED);
+        events.extend(offline::Workers::events(self.kind));
         let subscribe = self.bidi.command(
             "session.subscribe",
             json!({"events": events, "userContexts": [tab.user_context]}),
@@ -1250,7 +1253,13 @@ impl Tab {
         let _ = tab.document().await;
         self.history
             .a_step_comes_next(&mut *self.probe.lock().await);
+        // Before the page hears of it, as it may have a worker ask for
+        // something then, and after, for those that started meanwhile.
+        let mut workers = self.workers.lock().await;
+        workers.set_offline(self.bidi(), offline).await?;
         offline::set_offline(self.bidi(), &self.user_context, &self.context, offline).await?;
+        workers.set_offline(self.bidi(), offline).await?;
+        drop(workers);
         let mark = json!(ProbeCommand::Mark {
             reason: Some(MarkReason::Lifecycle),
         });

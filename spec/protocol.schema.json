@@ -55,6 +55,7 @@
         "clock.now",
         "snapshot.save",
         "snapshot.restore",
+        "snapshot.report",
         "timeline.diverge",
         "contract.check",
         "handle.read",
@@ -750,7 +751,7 @@
       "additionalProperties": false
     },
     "SessionClient": {
-      "description": "What drives the app. browser (the default): a browser, as every session before had. none: a browserless session, for API tests and unit tests that run in a world: no browser starts, the slice of the session's test runs, and http.send sends requests in from outside it. It needs test, whose world names the slice (in record mode, its recording slice, spec/world.md); without one it fails with invalid_params. A browserless session has no tree: app.open, act.perform, tree.get, assert.state, app.lifecycle and component.mount fail with invalid_params, and snapshot.save and snapshot.restore cover databases only. See spec/services.md.",
+      "description": "What drives the app. browser (the default): a browser, as every session before had. none: a browserless session, for API tests and unit tests that run in a world: no browser starts, the slice of the session's test runs, and http.send sends requests in from outside it. It needs test, whose world names the slice (in record mode, its recording slice, spec/world.md); without one it fails with invalid_params. A browserless session has no tree: app.open, act.perform, tree.get, assert.state, app.lifecycle and component.mount fail with invalid_params, and snapshots hold databases only. See spec/services.md.",
       "enum": ["browser", "none"]
     },
     "Capability": {
@@ -899,7 +900,7 @@
       "additionalProperties": false
     },
     "SessionSnapshot": {
-      "description": "The snapshot the session's test starts from, when its world names one (world.schema.json snapshot, after the test's overrides): its key, its id, and whether the session was restored from it before session.new answered. restored is false when nothing has saved that id yet: this session then only builds the snapshot, and its run is not recorded as a run of the test. The client builds the state with the setup function in this session, saves it with snapshot.save and this key, ends this session, and starts a new session for the test, which is restored from it.",
+      "description": "The snapshot the session's test starts from, when its world names one (world.schema.json snapshot, after the test's overrides): its key, its id, and whether the session was restored from it before session.new answered. restored is false when nothing has saved that id yet: this session then only builds the snapshot, and its run is not recorded as a run of the test. The client builds the state with the setup function in this session, saves it with snapshot.save and this key, ends this session, and starts a new session for the test, which is restored from it. While one session builds or checks a snapshot, session.new for another test that starts from it waits. check is given, with restored true, when the snapshot has a check function (world.schema.json SnapshotDecl) that has not passed yet: this session only runs that check, and its run is not recorded as a run of the test either. The client calls the function in this session, says how it went with snapshot.report, ends this session, and starts a new one for the test.",
       "type": "object",
       "required": ["name", "setup", "inputs", "id", "restored"],
       "properties": {
@@ -907,7 +908,8 @@
         "setup": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" },
         "inputs": { "$ref": "timeline.schema.json#/$defs/Hash" },
         "id": { "$ref": "timeline.schema.json#/$defs/Hash" },
-        "restored": { "type": "boolean" }
+        "restored": { "type": "boolean" },
+        "check": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" }
       },
       "additionalProperties": false
     },
@@ -1235,27 +1237,36 @@
       "additionalProperties": false
     },
     "SnapshotSaveParams": {
-      "description": "Saves the browser state of the session's user context (cookies, local and session storage, IndexedDB) as the snapshot for this key, replacing any earlier one with the same id. databases lists the databases to capture with it, each as a template database; inputs must then be the snapshot's inputs with theirs folded in (spec/world.md), or the call fails with invalid_params.",
+      "description": "Saves the browser state of the session's user context (cookies, local and session storage, IndexedDB) as the snapshot for this key, replacing any earlier one with the same id. In a session that runs services, it must be the key session.new gave. Spul then stops the services and saves every database of the slice too, so the session can only be ended afterwards: any other call that needs the app fails with invalid_params (spec/world.md).",
       "type": "object",
       "required": ["session", "name", "setup", "inputs"],
       "properties": {
         "session": { "type": "string" },
         "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
         "setup": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" },
-        "inputs": { "$ref": "timeline.schema.json#/$defs/Hash" },
-        "databases": { "type": "array", "items": { "$ref": "#/$defs/DatabaseKey" }, "minItems": 1 }
+        "inputs": { "$ref": "timeline.schema.json#/$defs/Hash" }
       },
       "additionalProperties": false
     },
     "SnapshotRestoreParams": {
-      "description": "Replaces the browser state of the session's user context with a saved snapshot, before the app is opened. An id with no saved snapshot fails with not_found, whose next call is snapshot.save.",
+      "description": "Replaces the browser state of the session's user context with a saved snapshot, before the app is opened. In a session that runs services, whose databases can only be given their contents as it starts, it answers not_implemented unless the session started from that snapshot. An id with no saved snapshot fails with not_found, whose next call is snapshot.save.",
       "type": "object",
       "required": ["session", "id"],
       "properties": { "session": { "type": "string" }, "id": { "$ref": "timeline.schema.json#/$defs/Hash" } },
       "additionalProperties": false
     },
+    "SnapshotReportParams": {
+      "description": "Says how the session's work on its test's snapshot went. Without failed: the check function of a session given one (SessionSnapshot.check) passed, and tests may start from the snapshot. With failed: that check, or the setup function of a session that builds the snapshot, failed, with the reason in one line. The snapshot is then not kept, every session.new waiting for it fails with not_found and that reason, and the next one builds it again. In any other session it fails with invalid_params.",
+      "type": "object",
+      "required": ["session"],
+      "properties": {
+        "session": { "type": "string" },
+        "failed": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
     "SnapshotInfo": {
-      "description": "A saved snapshot: its id, its name, the blob holding its SnapshotState and that blob's size, and the databases saved with it.",
+      "description": "A saved snapshot: its id, its name, the blob holding its SnapshotState and that blob's size, and the names of the databases saved with it, absent when there are none.",
       "type": "object",
       "required": ["id", "name", "blob", "bytes"],
       "properties": {
@@ -1263,28 +1274,7 @@
         "name": { "type": "string" },
         "blob": { "$ref": "timeline.schema.json#/$defs/Hash" },
         "bytes": { "type": "integer", "minimum": 0 },
-        "databases": { "type": "array", "items": { "$ref": "#/$defs/DatabaseSnapshot" } }
-      },
-      "additionalProperties": false
-    },
-    "DatabaseKey": {
-      "description": "A database to capture in a snapshot: its name in [databases] and its inputs, the hash of its migrations and seed function (spec/world.md).",
-      "type": "object",
-      "required": ["name", "inputs"],
-      "properties": {
-        "name": { "$ref": "services.schema.json#/$defs/Name" },
-        "inputs": { "$ref": "timeline.schema.json#/$defs/Hash" }
-      },
-      "additionalProperties": false
-    },
-    "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a database of any other engine than Postgres, template names the file with what it held, which restore puts back instead.",
-      "type": "object",
-      "required": ["name", "inputs", "template"],
-      "properties": {
-        "name": { "$ref": "services.schema.json#/$defs/Name" },
-        "inputs": { "$ref": "timeline.schema.json#/$defs/Hash" },
-        "template": { "type": "string", "pattern": "^spul_[0-9a-f]{16}_[0-9]+$" }
+        "databases": { "type": "array", "items": { "$ref": "services.schema.json#/$defs/Name" }, "minItems": 1, "uniqueItems": true }
       },
       "additionalProperties": false
     },
