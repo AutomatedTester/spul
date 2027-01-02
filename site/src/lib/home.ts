@@ -2,6 +2,8 @@
 // names files of this repository and words in them, and a test reads them: so
 // a statement cannot outlive the thing it was about.
 
+import { BRANCH, REPOSITORY } from "./repository.ts";
+
 export interface Evidence {
   /** A file, from the repository's root. */
   file: string;
@@ -192,6 +194,19 @@ export const errors: Statement & { output: string } = {
 export const license: Statement = {
   says: "Spul is open source, Apache 2.0",
   shownBy: [{ file: "LICENSE", has: "Apache License" }],
+};
+
+/** What a team reads before it takes on a tool: pages of the site, and files of
+ * the repository. */
+export const careful = {
+  pages: [
+    { says: "What Spul sends", address: "/docs/telemetry/" },
+    { says: "Versions", address: "/docs/versions/" },
+  ],
+  files: [
+    { says: "Security", address: `${REPOSITORY}/blob/${BRANCH}/SECURITY.md` },
+    { says: "Changelog", address: `${REPOSITORY}/blob/${BRANCH}/CHANGELOG.md` },
+  ],
 };
 
 /** Everything the page says. */

@@ -6,7 +6,7 @@ import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
 import * as demo from "./demo.ts";
 import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
-import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, recorded, recording, showing, staying, steps, suite, suiteGuides, summary } from "./home.ts";
+import { DESCRIPTION, TITLE, caption, careful, compared, errors, frameworks, grid, install, license, moving, movingGuides, recorded, recording, showing, staying, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
 export const SITE = "https://spul.dev";
@@ -77,6 +77,10 @@ export const homeMarkdown = (): string =>
     movingGuides.map(({ tool, address }) => `- [Move a ${tool} suite](${SITE}${markdownOf(address)})`).join("\n"),
     `## ${errors.says}`,
     block(errors.output),
+    [
+      ...careful.pages.map(({ says, address }) => `- [${says}](${SITE}${markdownOf(address)})`),
+      ...careful.files.map(({ says, address }) => `- [${says}](${address})`),
+    ].join("\n"),
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
   ].join("\n\n")}\n`;
 

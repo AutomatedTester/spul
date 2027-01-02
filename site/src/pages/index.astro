@@ -117,6 +117,7 @@ import { ADDRESS as NUMBERS } from "../numbers/numbers.ts";
     <footer>
       <span>{home.license.says}</span>
       <span class="links">
+        {[...home.careful.pages, ...home.careful.files].map(({ says, address }) => <a href={address}>{says}</a>)}
         <a href="/index.md">This page in Markdown</a>
         <a href="/llms.txt">llms.txt</a>
         <a href={REPOSITORY}>Its source is on GitHub</a>
