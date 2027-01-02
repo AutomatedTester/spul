@@ -78,6 +78,7 @@ impl BuildAdapter for Fake {
                     },
                     reason: None,
                     error_code: None,
+                    details: None,
                 }
             })
             .collect())

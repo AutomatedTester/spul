@@ -78,6 +78,7 @@ fn items(prefix: &str) -> Vec<RunItem> {
             },
             reason: Some(format!("reason {i}: ..............................")),
             error_code: None,
+            details: None,
         })
         .collect()
 }
@@ -387,6 +388,8 @@ impl Engine for Big {
         };
         let first = (self.many_causes || self.framed).then(|| Divergence {
             kind: DivergenceKind::Changed,
+            now: None,
+            was: None,
             line: "tree: the page says Declined where it said Paid".into(),
             // As the engine fits a reply: below 870 bytes, the event's
             // body is a blob reference.

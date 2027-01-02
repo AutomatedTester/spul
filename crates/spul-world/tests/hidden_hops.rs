@@ -194,6 +194,7 @@ async fn services(world: &World, port: u16) -> Arc<ServiceGate> {
         services: BTreeMap::from([("shop".into(), service)]),
         code: None,
         now_ms: Some(0.0),
+        real_time: Default::default(),
         outside: None,
         addresses: Addresses::default(),
     };

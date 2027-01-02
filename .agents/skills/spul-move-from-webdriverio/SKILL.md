@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:837253d12956d23eb16f1bab511226eacabdb483f52b55c8d85a083c870684f5
+# spul:generated sha256:a08559a526dbf6124732e8d355df40f26080774f736309e4db50a48619164d97
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -111,23 +111,28 @@ A result with the name of a file is one that did not load, and says why.
 | WebdriverIO | Spul |
 | --- | --- |
 | `browser.url("/a")` | `session.open("http://<name>/a")` |
-| `$("button=Pay")`, `$("aria/Pay")`, a CSS selector | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name, not a part |
+| `$("button=Pay")`, `$("aria/Pay")`, a CSS selector | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name; for a part of it, `{ contains: "Pay" }` in its place |
 | `$(a).$(b)`, `$$(a)[1]` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `moveTo`, `scrollIntoView` | `tap()`, `hover()`, `scroll()` |
 | `setValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
+| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that is not visible, as the page draws its own, cannot be pressed: leave that test where it is, and say so |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed`, `waitUntil`, `pause`, `retries`, `specFileRetries` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
 | `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise on `role("text", t)`, one for each part if there is markup inside |
 | `toHaveValue`, `toBeEnabled`, `toBeDisabled` | The same |
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
-| `toBeSelected`, `toBeChecked` | No assertion yet. `session.tree()` has `checked` in the `states` of a node |
-| `toHaveUrl`, `toHaveAttribute` | Nothing. Check what the page shows for it |
-| `toBeElementsArrayOfSize(n)` | What must be there and what must not, by name |
+| `toBeChecked`, `toBeSelected` on a checkbox or radio | `toBeChecked()`, `toBeChecked(false)` |
+| `toBeSelected` on an option | `toBeSelected()`, `toBeSelected(false)` |
+| `toHaveUrl(u)` | `expect(session).toHaveURL(u)`. `*` matches any run of characters, and a `u` that starts with `/` leaves out the origin. Write it as the browser does: `/caf%C3%A9` |
+| `toHaveAttribute("aria-current", v)` | `toBeCurrent()` |
+| `toHaveAttribute` of another | Nothing. Check what the page shows for it |
+| `toBeElementsArrayOfSize(n)` | `toHaveCount(n)`, of the matches a person can see, so not the options of a closed `<select>`. Prefer what must be there, by name, where the test is about that |
 | `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>` |
 | `browser.execute`, `getCSSProperty` | What a person would see of it. If there is nothing, say so |

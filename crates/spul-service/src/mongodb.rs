@@ -20,16 +20,16 @@ use bson::{doc, Document};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::directory::{copy, free_port, Directory};
+use crate::directory::{copy, delete, free_port, Directory};
 use crate::engine::{self, Server};
 use crate::run::{failed_saying, Process};
 use crate::system;
 
 mod wire;
 
-/// How often a start is tried again on another port, when something else
-/// took the free one first.
-const PORT_TRIES: usize = 3;
+/// How often a server that exits before it answers is started, each time on
+/// another port: something else may have taken the free one first.
+const TRIES: usize = 3;
 /// How long the server has to answer, and then to take writes.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often that is checked.
@@ -73,20 +73,50 @@ struct Template {
     dir: Directory,
 }
 
+/// What a server starts on.
+#[derive(Clone)]
+enum Data {
+    /// What its directory holds already.
+    Kept,
+    Empty,
+    CopyOf(Arc<Template>),
+}
+
+impl Data {
+    /// Puts it in `dir`, in place of what a server that died left there.
+    /// MongoDB 8 and 9 crash on a copy that was still to be made a replica
+    /// set when its server died.
+    async fn put(&self, dir: &Path) -> ToolResult<()> {
+        let (data, to) = (self.clone(), dir.join(DATA));
+        let put = tokio::task::spawn_blocking(move || {
+            if !matches!(data, Data::Kept) {
+                delete(&to)?;
+            }
+            match data {
+                Data::Kept => Ok(()),
+                Data::Empty => std::fs::create_dir(&to),
+                Data::CopyOf(template) => copy(&template.dir.path().join(DATA), &to, &LEFT_OUT),
+            }
+        });
+        put.await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+            .map_err(|e| internal(format!("cannot prepare MongoDB's data: {e}")))
+    }
+}
+
 fn internal(message: String) -> ToolError {
     ToolError::Internal(message)
 }
 
 impl Mongodb {
-    /// Starts a server on the data in `dir` that takes writes, in a replica
-    /// set of its own if `in_set`.
-    async fn on(program: PathBuf, dir: Directory, in_set: bool) -> ToolResult<Mongodb> {
-        let mut last = None;
-        for _ in 0..PORT_TRIES {
-            let port = free_port("MongoDB")?;
-            let mut server = spawn(&program, dir.path(), port, in_set)?;
-            match up(&mut server, dir.path(), port).await {
-                Ok(()) => {
+    /// Starts a server on `data`, in `dir`, that takes writes, in a replica
+    /// set of its own if `in_set`. If that fails, the first try says why: the
+    /// later ones may fail of something else.
+    async fn on(program: PathBuf, dir: Directory, data: Data, in_set: bool) -> ToolResult<Mongodb> {
+        let mut first: Option<ToolError> = None;
+        for _ in 0..TRIES {
+            match answering(&program, dir.path(), &data, in_set).await {
+                Ok((server, port)) => {
                     let mut server = Mongodb {
                         server,
                         program,
@@ -98,11 +128,18 @@ impl Mongodb {
                     }
                     return Ok(server);
                 }
-                Err(Failed::Exited(e)) => last = Some(e),
-                Err(Failed::Otherwise(e)) => return Err(e),
+                Err(Failed::Exited(e)) => {
+                    first.get_or_insert(e);
+                }
+                Err(Failed::Otherwise(e)) => {
+                    return Err(match first {
+                        Some(first) => internal(format!("{first}\nStarted again: {e}")),
+                        None => e,
+                    });
+                }
             }
         }
-        Err(last.expect("at least one try"))
+        Err(first.expect("at least one try"))
     }
 
     /// Makes it a replica set of one, and waits until it takes writes.
@@ -199,9 +236,7 @@ impl engine::Engine for Engine {
     async fn start(&self) -> ToolResult<Box<dyn Server>> {
         let program = program()?;
         let dir = Directory::new("spul-mongodb-")?;
-        std::fs::create_dir(dir.path().join(DATA))
-            .map_err(|e| internal(format!("no directory for MongoDB's data: {e}")))?;
-        let server = Mongodb::on(program, dir, true).await?;
+        let server = Mongodb::on(program, dir, Data::Empty, true).await?;
         let about = server.ask("admin", doc! {"buildInfo": 1}).await?;
         let version = about.get_str("version").unwrap_or_default();
         let major = version.split('.').next().and_then(|n| n.parse().ok());
@@ -239,7 +274,7 @@ impl Server for Mongodb {
     async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn engine::Template>> {
         let (program, dir) = self.finish().await?;
         let stopped = second();
-        let alone = Mongodb::on(program, dir, false).await?;
+        let alone = Mongodb::on(program, dir, Data::Kept, false).await?;
         alone.ask(LOCAL, doc! {"dropDatabase": 1}).await?;
         let (program, dir) = alone.finish().await?;
         // Its data goes up to a second, and a number within that. A new
@@ -268,18 +303,10 @@ impl Server for Mongodb {
 #[async_trait]
 impl engine::Template for Template {
     async fn serve(self: Arc<Self>) -> ToolResult<Box<dyn Server>> {
+        let dir = Directory::new("spul-mongodb-")?;
         let program = self.program.clone();
-        let copied = tokio::task::spawn_blocking(move || {
-            let dir = Directory::new("spul-mongodb-")?;
-            let (from, to) = (self.dir.path().join(DATA), dir.path().join(DATA));
-            copy(&from, &to, &LEFT_OUT)
-                .map_err(|e| internal(format!("cannot copy MongoDB's data: {e}")))?;
-            Ok(dir)
-        });
-        let dir = copied
-            .await
-            .unwrap_or_else(|e| Err(internal(format!("copying MongoDB's data: {e}"))))?;
-        Ok(Box::new(Mongodb::on(program, dir, true).await?))
+        let server = Mongodb::on(program, dir, Data::CopyOf(self), true).await?;
+        Ok(Box::new(server))
     }
 }
 
@@ -301,17 +328,37 @@ enum Failed {
     Otherwise(ToolError),
 }
 
+impl From<ToolError> for Failed {
+    fn from(e: ToolError) -> Failed {
+        Failed::Otherwise(e)
+    }
+}
+
+/// A server on `data`, in `dir`, that answers on the port it is returned with.
+async fn answering(
+    program: &Path,
+    dir: &Path,
+    data: &Data,
+    in_set: bool,
+) -> Result<(Process, u16), Failed> {
+    data.put(dir).await?;
+    let port = free_port("MongoDB")?;
+    let mut server = spawn(program, dir, port, in_set)?;
+    up(&mut server, dir, port).await?;
+    Ok((server, port))
+}
+
 /// That `server` failed, quoting what it said was wrong.
 fn failed(server: &Process, what: &str) -> ToolError {
     failed_saying(server, what, tells)
 }
 
 /// Whether a line of the server's output says what is wrong: one that is no
-/// part of its log, or an error there. Its log is JSON, most of it on what
-/// goes well.
+/// part of its log, an error there, or where it crashed. Its log is JSON,
+/// most of it on what goes well.
 fn tells(line: &str) -> bool {
     !line.starts_with('{')
-        || [r#""s":"E""#, r#""s":"F""#]
+        || [r#""s":"E""#, r#""s":"F""#, r#""msg":"Frame""#]
             .iter()
             .any(|s| line.contains(s))
 }
@@ -393,6 +440,9 @@ fn program() -> ToolResult<PathBuf> {
         .map_err(|e| internal(format!("SPUL_MONGOD {}: {e}", program.display())))
 }
 
+#[cfg(all(test, unix))]
+mod tests_unix;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +453,8 @@ mod tests {
         assert!(tells(r#"{"s":"E",  "msg":"Address already in use"}"#));
         assert!(tells(r#"{"s":"F",  "msg":"aborting"}"#));
         assert!(!tells(r#"{"s":"I",  "msg":"Shutting down"}"#));
+        // Where it crashed, which it does not call an error.
+        let frame = r#"{"s":"I",  "msg":"Frame","attr":{"frame":{"s":"main"}}}"#;
+        assert!(tells(frame));
     }
 }

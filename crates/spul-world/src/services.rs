@@ -22,7 +22,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -35,7 +35,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Incoming,
-    header::{HeaderMap, HeaderName, HeaderValue as HttpValue},
+    header::{Entry, HeaderMap, HeaderName, HeaderValue as HttpValue},
     service::service_fn,
     Request, Response, StatusCode,
 };
@@ -56,6 +56,7 @@ use tokio::{
 
 use crate::{
     addresses::Addresses,
+    cookies,
     faults::{self, Applied, Faults},
     gate::{Decision, Gate, Mode},
     internet::{Host, Io},
@@ -128,6 +129,8 @@ pub struct Options {
     /// time. A `latency` holds an answer until [`ServiceGate::set_now`] and
     /// [`ServiceGate::release_due`] reach its time.
     pub now_ms: Option<f64>,
+    /// The services that keep real time all the same: those with no probe.
+    pub real_time: BTreeSet<String>,
     /// What answers for other hosts, and reaches them. With `None` the
     /// services have no proxy, and what they ask of other hosts is not
     /// seen.
@@ -463,6 +466,25 @@ struct Shared {
 }
 
 impl Shared {
+    /// Has the cookies that `service` gives the browser last as long as it
+    /// means, by its virtual clock. A tape keeps them so: when it is played,
+    /// nothing says what that clock was.
+    fn lasting(&self, service: &str, headers: &mut HeaderMap) {
+        let virtual_time = self.in_slice(service) && !self.options.real_time.contains(service);
+        let Some(now_ms) = self.lock().now_ms.filter(|_| virtual_time) else {
+            return;
+        };
+        let Entry::Occupied(mut set) = headers.entry("set-cookie") else {
+            return;
+        };
+        for value in set.iter_mut() {
+            let lasts = value.to_str().map(|v| cookies::lasting(v, now_ms));
+            if let Some(lasts) = lasts.ok().and_then(|v| HttpValue::from_str(&v).ok()) {
+                *value = lasts;
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -683,8 +705,11 @@ impl ServiceGate {
             }
         };
         match answer {
-            Ok(answer) => {
+            Ok(mut answer) => {
                 call.hold(&asked).await;
+                if call.base.origin.process == BROWSER {
+                    self.shared.lasting(&asked.to, &mut answer.headers);
+                }
                 call.answered(&answer, None);
                 Ok(self.named(answer))
             }

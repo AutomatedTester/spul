@@ -73,12 +73,14 @@ impl BuildAdapter for Scripts {
                 outcome,
                 reason: None,
                 error_code: None,
+                details: None,
             },
             RunItem {
                 name: format!("{}::elsewhere", targets[0]),
                 outcome: ItemOutcome::Skipped,
                 reason: None,
                 error_code: None,
+                details: None,
             },
         ])
     }

@@ -1260,6 +1260,12 @@ impl Daemon {
                     .snapshot_restore(session, decode(method, params)?)
                     .await?,
             ),
+            Method::SnapshotReport => {
+                engine
+                    .snapshot_report(session, decode(method, params)?)
+                    .await?;
+                Ok(json!({}))
+            }
             Method::SessionPromote => {
                 if !session.capabilities.contains(&Capability::Promote) {
                     return Err(capability_denied(
@@ -1493,6 +1499,7 @@ impl Daemon {
             | Method::ClockNow
             | Method::SnapshotSave
             | Method::SnapshotRestore
+            | Method::SnapshotReport
             | Method::SessionPromote
             | Method::AppLifecycle
             | Method::HttpSend

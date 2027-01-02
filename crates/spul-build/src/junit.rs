@@ -92,6 +92,7 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 outcome,
                 reason,
                 error_code: None,
+                details: None,
             }
         })
         .collect();
@@ -233,6 +234,7 @@ mod tests {
             outcome,
             reason: reason.map(Into::into),
             error_code: None,
+            details: None,
         }
     }
 

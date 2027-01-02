@@ -93,6 +93,7 @@ async fn shut(root: PathBuf, outside: Arc<Outside>) -> ToolResult<Shut> {
         services: BTreeMap::from([(BUILDER.to_owned(), builder)]),
         code: None,
         now_ms: None,
+        real_time: Default::default(),
         outside: Some(outside),
         addresses: Addresses::default(),
     };

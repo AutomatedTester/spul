@@ -17,7 +17,8 @@ use spul_protocol::{
         RequestListParams, RequestListResult, Response, RunResult, ServiceProbeCommand,
         ServiceProbeMessage, SessionForkParams, SessionForkResult, SessionNewParams,
         SessionNewResult, SessionPromoteParams, SessionPromoteResult, SnapshotInfo, SnapshotKey,
-        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState, TreeDiff, TreeGetResult,
+        SnapshotReportParams, SnapshotRestoreParams, SnapshotSaveParams, SnapshotState, TreeDiff,
+        TreeGetResult,
     },
     services::{Service, ServicesConfig},
     skills::{SkillHeader, Subagent, BLOCK_MARKERS},
@@ -101,6 +102,8 @@ fn roundtrip(def: &str, value: &Value) -> Value {
         "DivergeResult" => roundtrip_as::<DivergeResult>(value),
         "SnapshotSaveParams" => roundtrip_as::<SnapshotSaveParams>(value),
         "SnapshotRestoreParams" => roundtrip_as::<SnapshotRestoreParams>(value),
+        "SessionSnapshot" => roundtrip_as::<spul_protocol::protocol::SessionSnapshot>(value),
+        "SnapshotReportParams" => roundtrip_as::<SnapshotReportParams>(value),
         "SnapshotInfo" => roundtrip_as::<SnapshotInfo>(value),
         "SessionNewResult" => roundtrip_as::<SessionNewResult>(value),
         "SnapshotState" => roundtrip_as::<SnapshotState>(value),
@@ -588,62 +591,33 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     );
 }
 
-/// A database's inputs hash its migrations and seed, and a snapshot that
-/// captures databases folds theirs into its own, the same in every
-/// language. The vectors are also in spec/world.md.
+/// A snapshot that holds a slice's databases, or has a check, folds both
+/// into its inputs, the same in every language. The vectors are also in
+/// spec/world.md.
 #[test]
-fn database_inputs_fold_into_a_snapshots_inputs() {
-    use spul_protocol::services::DatabaseEngine;
-    use spul_protocol::world::{database_inputs, engine_inputs, fold_databases, redis_inputs};
-    let migrations = format!("sha256:{}", "ab".repeat(32));
-    let seed = format!("sha256:{}", "cd".repeat(32));
-    let checkout = database_inputs(&migrations, Some(&seed));
-    assert_eq!(
-        checkout,
-        "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713"
-    );
-    assert_eq!(
-        redis_inputs(),
-        "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956"
-    );
-    let mongodb = DatabaseEngine::Mongodb;
-    assert_eq!(
-        engine_inputs(mongodb, Some(&migrations), None),
-        "sha256:39d2324d568155bc02031232f89f5c6ae6ccfa5814672ad3042d5311412f4b1c"
-    );
-    assert_eq!(
-        engine_inputs(mongodb, None, None),
-        "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4"
-    );
-    assert_eq!(
-        engine_inputs(DatabaseEngine::Mysql, Some(&migrations), None),
-        "sha256:cd6c9a91e916e79edfa5e36c6d9b734d4bf4c58bea50b29be75f40f21e0541d8"
-    );
-    assert_eq!(
-        engine_inputs(DatabaseEngine::Mariadb, Some(&migrations), None),
-        "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203"
-    );
-    assert_eq!(
-        engine_inputs(DatabaseEngine::Sqlite, Some(&migrations), None),
-        "sha256:4c4df4daba67da3fabf648dd11cd4167d88a44f76fd2247c09b00693734fb0bf"
-    );
-    let audit = database_inputs(&migrations, None);
-    assert_eq!(
-        audit,
-        "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b"
-    );
+fn a_slice_and_a_check_fold_into_a_snapshots_inputs() {
+    use spul_protocol::protocol::SessionClient;
+    use spul_protocol::world::snapshot_start_inputs as fold;
     let inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";
+    let slice = format!("sha256:{}", "ab".repeat(32));
+    let check = format!("sha256:{}", "cd".repeat(32));
+    let browser = SessionClient::Browser;
     assert_eq!(
-        fold_databases(inputs, &[("checkout", checkout.as_str())]),
-        "sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba"
+        fold(inputs, None, browser, None),
+        inputs,
+        "a snapshot of the browser alone keeps the id it had"
     );
     assert_eq!(
-        fold_databases(
-            inputs,
-            &[("checkout", checkout.as_str()), ("audit", audit.as_str())]
-        ),
-        "sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2",
-        "databases fold in by name, whatever order they are given in"
+        fold(inputs, Some(&slice), browser, None),
+        "sha256:65443450e1567bacab5a5ee433b61f86b0e48230338eb13948f5447bc3c5f31f"
+    );
+    assert_eq!(
+        fold(inputs, Some(&slice), SessionClient::None, Some(&check)),
+        "sha256:dec178aa1b32e4a565f0d4cd3b65045c00b04ca4478c7ae781f96aac5dfcab77"
+    );
+    assert_eq!(
+        fold(inputs, None, browser, Some(&check)),
+        "sha256:776f4d7018a942846206406dca769ce94c48a9fd35e5dac7cd015f798d419564"
     );
 }
 

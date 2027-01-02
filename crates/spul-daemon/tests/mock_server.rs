@@ -45,7 +45,7 @@ fn valid_params(method: Method) -> Value {
     let locator = json!({"role": "button", "name": "Pay"});
     match method {
         Method::SessionNew => json!({}),
-        Method::SessionEnd => json!({"session": "s1"}),
+        Method::SessionEnd | Method::SnapshotReport => json!({"session": "s1"}),
         Method::AppOpen => json!({"session": "s1", "url": "http://localhost:4000/"}),
         Method::ActPerform => json!({"session": "s1", "intent": "tap", "locator": locator}),
         Method::TreeGet => json!({"session": "s1"}),

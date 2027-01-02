@@ -60,6 +60,7 @@ use spul_service::{
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
+    quiet,
     redact::Redactor,
     services::{
         Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
@@ -72,7 +73,7 @@ use tokio::{
 };
 
 use crate::{
-    gate, quiet,
+    gate,
     redact::Redacted,
     shared::Shared,
     verdict::{self, Verdict},
@@ -2451,6 +2452,11 @@ impl Prepared {
                 services: services.collect(),
                 code,
                 now_ms: clock.as_ref().map(|c| c.now()),
+                real_time: planned
+                    .iter()
+                    .filter(|p| !p.service.has_probe())
+                    .map(|p| p.name.clone())
+                    .collect(),
                 outside: Some(outside),
                 addresses: redactor.addresses().clone(),
             },

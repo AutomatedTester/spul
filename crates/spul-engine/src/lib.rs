@@ -29,7 +29,6 @@ pub mod home;
 mod kept;
 mod native;
 mod promote;
-mod quiet;
 pub mod record;
 mod redact;
 mod requests;
@@ -462,6 +461,7 @@ impl Wired {
                     .map(|r| r.id.clone())
                     .filter(|id| !before.contains(id))
                     .collect();
+                fail_sessions(&store, &report.items, &made);
                 report.items = first_divergences(&store, &root, report.items, &made, Some(&all));
             }
             drop(turn);
@@ -1241,6 +1241,33 @@ fn first_divergences(
             item
         })
         .collect()
+}
+
+/// Records as failed the runs among `made` that passed in a test that
+/// failed. Spul sees only its own checks, so the session of a test that
+/// failed on another, such as `node:assert`'s, ended as a pass: it would be
+/// shown as one, and be the baseline of later runs. Nothing says which run
+/// failed when the test also passed, as in a suite that runs in two
+/// browsers, and a run that failed, or that a tool error ended, already says
+/// what went wrong: those stay as they are. Best effort, as explaining is.
+fn fail_sessions(store: &Store, items: &[RunItem], made: &[String]) {
+    let named = |outcome| -> HashSet<&str> {
+        let of = items.iter().filter(|item| item.outcome == outcome);
+        of.map(|item| item.name.as_str()).collect()
+    };
+    let (failed, passed) = (named(ItemOutcome::Fail), named(ItemOutcome::Pass));
+    let runs: Vec<Run> = made
+        .iter()
+        .filter_map(|id| store.run_info(id).ok())
+        .collect();
+    for test in failed.difference(&passed) {
+        let of_test = || runs.iter().filter(|r| r.test.as_deref() == Some(*test));
+        if of_test().all(|r| r.outcome == RunOutcome::Pass) {
+            for run in of_test() {
+                let _ = store.fail_passed(&run.id);
+            }
+        }
+    }
 }
 
 /// The runs of `all` that `run` may be compared with: the baseline is an
