@@ -58,6 +58,7 @@ use spul_service::{
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
+    quiet,
     redact::Redactor,
     services::{
         Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
@@ -70,7 +71,7 @@ use tokio::{
 };
 
 use crate::{
-    gate, quiet,
+    gate,
     redact::Redacted,
     shared::Shared,
     verdict::{self, Verdict},
