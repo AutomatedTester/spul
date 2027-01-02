@@ -96,7 +96,7 @@ pub const MAX_CALLS_PER_CONNECTION: usize = 64;
 /// Accepts WebSocket connections for as long as the process runs. Each
 /// connection is served on its own task. A failed accept, such as running
 /// out of file descriptors, is reported and retried rather than ending
-/// every session. A web page from another machine is refused (`caller.rs`).
+/// every session. A web page is refused unless this machine serves it (`caller.rs`).
 pub async fn serve(listener: TcpListener, dispatch: Arc<dyn Dispatch>) -> std::io::Result<()> {
     loop {
         match listener.accept().await {

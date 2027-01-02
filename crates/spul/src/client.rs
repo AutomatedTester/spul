@@ -132,8 +132,12 @@ impl Client {
     pub async fn connect(url: &str) -> Result<Client, Failure> {
         let (socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| {
             let said = match &e {
-                // Why it refused.
-                WsError::Http(answer) => answer.body().as_deref().map(String::from_utf8_lossy),
+                // A daemon says why it refuses.
+                WsError::Http(answer) if answer.status() == 403 => answer
+                    .body()
+                    .as_deref()
+                    .map(String::from_utf8_lossy)
+                    .filter(|body| !body.trim().is_empty()),
                 _ => None,
             };
             let said = said.unwrap_or_else(|| e.to_string().into());
@@ -289,21 +293,32 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_daemon_that_refuses_is_heard_out() {
+    /// What connecting says when what listens there gives this answer.
+    async fn refused(answer: &'static str) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (mut stream, _) = listener.accept().await.unwrap();
             let _ = stream.read(&mut [0; 4096]).await;
-            let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 9\r\n\r\nnot you\n\n";
-            stream.write_all(answer).await.unwrap();
+            stream.write_all(answer.as_bytes()).await.unwrap();
         });
-        let Err(Failure::Rpc(error)) = Client::connect(&url).await else {
-            panic!("it was let in");
-        };
-        let said = format!("cannot reach the daemon at {url}: not you");
-        assert!(error.message.ends_with(&said), "{}", error.message);
+        match Client::connect(&url).await {
+            Err(Failure::Rpc(error)) => error.message,
+            _ => panic!("it was let in"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_refuses_is_heard_out() {
+        let why = "HTTP/1.1 403 Forbidden\r\ncontent-length: 8\r\n\r\nnot you\n";
+        let said = refused(why).await;
+        assert!(said.ends_with(": not you"), "{said}");
+        let silent = "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n";
+        let said = refused(silent).await;
+        assert!(said.contains("403"), "{said}");
+        let other = "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 4\r\n\r\npage";
+        let said = refused(other).await;
+        assert!(said.contains("502") && !said.contains("page"), "{said}");
     }
 }
