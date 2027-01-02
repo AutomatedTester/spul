@@ -44,5 +44,5 @@ build's directory has no answer for a file that the last build did not write.
 
 - If a build's directory should answer it, build again, with `spul build`.
 - If the test needs what a real server says, record a tape of it.
-  [spec/world.md](https://github.com/AutomatedTester/spul/blob/trunk/spec/world.md)
+  [spec/world.md](https://github.com/spul-dev/spul/blob/trunk/spec/world.md)
   says how.

@@ -25,6 +25,11 @@ Chrome, which Spul downloads if you have none, or in Edge or Firefox with
 - [Spul in CI](docs/ci.md): a GitHub Actions workflow to copy, and how to look at
   a run that failed there.
 - [Frameworks](docs/frameworks.md): what CI tests Spul with, and where.
+- [What Spul sends](docs/telemetry.md): no telemetry, and what does use the network.
+- [Versions, and what may change](docs/versions.md), and the
+  [changelog](CHANGELOG.md).
+
+Report a security problem [privately](SECURITY.md).
 
 Spul is said "spool". It needs Node.js 22.18 or newer, on Linux with glibc 2.28
 or newer, macOS or Windows. Apps in Python and Ruby work too, with tests in their own runners.

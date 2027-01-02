@@ -19,12 +19,9 @@ use spul_protocol::{
     protocol::{Error, ErrorKind, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
-use spul_world::{network::Holder, services::OpenCall};
+use spul_world::{network::Holder, quiet, services::OpenCall};
 
-use crate::{
-    quiet,
-    slice::{self, Standing},
-};
+use crate::slice::{self, Standing};
 
 /// How long a page may say nothing new before the answers it waits for are
 /// taken to hold up the rest it is busy with (see [`At::HeldUp`]).

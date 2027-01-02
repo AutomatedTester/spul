@@ -57,7 +57,9 @@ struct Cli {
 enum Command {
     /// Start the daemon and serve the protocol until stopped.
     Up {
-        /// Address to listen on. Port 0 picks a free port.
+        /// Address to listen on. Port 0 picks a free port. Clients connect to
+        /// localhost or an IP address: a connection to any other name is
+        /// refused.
         #[arg(long, default_value = "127.0.0.1:7777")]
         listen: SocketAddr,
         /// Also serve the live view on this address, as `spul view` does.
@@ -86,7 +88,7 @@ enum Command {
     /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
     /// the command. Exits with the command's own code, or 3 when it passed
     /// but its recording is missing or not complete. How to set up WebdriverIO:
-    /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+    /// https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md
     Record {
         /// Open the browsers on this Selenium Grid instead of on this machine,
         /// such as http://grid.example:4444, or http://user:password@host if
@@ -205,7 +207,7 @@ enum Command {
         /// harm may be what is broken. To use other services, set the
         /// variables that name them on this command or, with --daemon, on
         /// the `spul up` that started the daemon. More:
-        /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+        /// https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md
         #[arg(long)]
         unverified: bool,
         /// Byte budget for the reply.

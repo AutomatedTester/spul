@@ -14,7 +14,7 @@ const MOST: Duration = Duration::from_secs(10);
 /// still, as a busy host's virtual machines do for seconds, the services do
 /// too, so that says nothing about them. No time at all still lets what is
 /// ready to run do so first.
-pub(crate) async fn passes(time: Duration) {
+pub async fn passes(time: Duration) {
     tokio::task::yield_now().await;
     let began = Instant::now();
     let mut left = time;
