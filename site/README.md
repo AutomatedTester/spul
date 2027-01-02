@@ -30,7 +30,8 @@ npm test           # reads dist, so build first
 
 A statement on the home page names a file in this repository and words in it. A
 test fails when they are gone, so change both together. A statement that is not
-true yet says what it `awaits`, and `npm run ready` fails until none does: run it
+true yet says what it `awaits`, and `npm run ready` fails until none does. One
+about a package names it in `onNpm`, and `npm run ready` asks npm for it. Run it
 before the site goes live.
 
 The numbers page is built from a copy of the speed records, so that a build needs
