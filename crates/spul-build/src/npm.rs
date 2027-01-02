@@ -894,6 +894,7 @@ async function* withReasons(source) {
       tell(error, {
         message: typeof message === "string" && message ? message : error.message,
         stack: typeof cause?.stack === "string" ? cause.stack : undefined,
+        spul: typeof cause?.spulOutput === "string",
         output,
       });
     }
