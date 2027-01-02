@@ -22,14 +22,37 @@ interface Carried {
   start: Event;
   dropped: boolean;
   ended: boolean;
-  /** Whether that was while the button was still down, as Chrome does in a frame of another site. */
+  /** Whether it was over while the button was still down, as in Chrome in a frame of another site. */
   cut: boolean;
 }
 
 /**
+ * Whether the browser begins a drag in this window that it never ends. For a tool
+ * that drives it, Chrome on a Mac does in a sandboxed frame, and in one with
+ * another site anywhere around it: no `dragend` comes, and the frame hears of no
+ * input after it, not of a key either. What a page cannot tell to be another site
+ * is taken for the same.
+ */
+export function neverEnds(win: Window): boolean {
+  if (!win.navigator?.platform?.startsWith("Mac")) return false;
+  // "null" is a document without an address of its own, such as one of a data:
+  // URL. A sandbox has an address, and no origin.
+  if (win.origin === "null" && win.location?.origin !== "null") return true;
+  const origins = [win.location?.origin, ...Array.from(win.location?.ancestorOrigins ?? [])];
+  return new Set(origins.filter((o) => o && o !== "null").map((o) => siteOf(o!))).size > 1;
+}
+
+/** The protocol, and the last two labels of the host or all of an address. */
+function siteOf(origin: string): string {
+  const [protocol, host = ""] = origin.replace(/:\d+$/, "").split("://");
+  const labels = host.split(".");
+  return `${protocol}://${/^\d+$/.test(labels.at(-1)!) ? host : labels.slice(-2).join(".")}`;
+}
+
+/**
  * Follows the drags in a window. `letGo` ends the wait for the button that is
- * down, and `setTimeout` is the window's own. What it returns is to hear of each
- * press.
+ * down, `setTimeout` is the window's own, and `endless` asks `neverEnds`.
+ * What it returns is to hear of each press.
  */
 export function trackDrags(
   win: Pick<Window, "addEventListener">,
@@ -37,7 +60,10 @@ export function trackDrags(
   tracker: IdleTracker,
   letGo: () => void,
   setTimeout: (cb: () => void, ms: number) => unknown,
+  endless: () => boolean = () => false,
 ): () => void {
+  // The browser's own, before a page puts another in its place.
+  const listen: EventTarget["addEventListener"] = win.addEventListener;
   let carried: Carried | undefined;
   let end: (() => void) | undefined;
   const over = () => {
@@ -52,6 +78,37 @@ export function trackDrags(
   // A page that cancels it does the dragging. It has yet to hear of it here.
   const carries = () => carried !== undefined && !carried.start.defaultPrevented && !carried.ended;
 
+  // It fails either way, and this way what comes next is still heard. The page
+  // goes first, as it may cancel the drag to carry it out by itself.
+  const callOff = (now: Carried) => {
+    const e = now.start;
+    const heard = new AbortController();
+    const cancel = () => {
+      heard.abort();
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      now.cut = true;
+    };
+    // Added now, so after the page's own on each element. The event ends at the
+    // window, or where the page stops it, which `cancelBubble` then says.
+    const last = () => {
+      if (e.cancelBubble || (e.currentTarget === win && e.eventPhase !== Event.CAPTURING_PHASE)) cancel();
+    };
+    for (const node of e.composedPath()) {
+      for (const capture of [true, false]) listen.call(node, "dragstart", last, { capture, signal: heard.signal });
+    }
+    // After this one the element has no more listeners. The microtask runs as the
+    // page's own returns, when the event can still be cancelled.
+    const stop = e.stopImmediatePropagation;
+    Object.defineProperty(e, "stopImmediatePropagation", {
+      configurable: true,
+      value: () => {
+        stop.call(e);
+        queueMicrotask(cancel);
+      },
+    });
+  };
+
   win.addEventListener(
     "dragstart",
     (e) => {
@@ -64,6 +121,7 @@ export function trackDrags(
       };
       // On the element, which may have left the document by then.
       e.composedPath()[0]?.addEventListener("dragend", ended, { once: true });
+      if (endless()) callOff(now);
     },
     { capture: true },
   );
