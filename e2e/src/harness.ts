@@ -155,7 +155,6 @@ export function liveViewSuite(): (link?: { run?: string; event?: number }) => Pr
 
   return async (link = {}) => {
     const dir = target === "spul" ? repo : undefined;
-    let failing = false;
     const started = async (): Promise<Session> => {
       const session = await Session.start(caller!, onInputs(sessionOptions()));
       live.add(session);
@@ -168,10 +167,9 @@ export function liveViewSuite(): (link?: { run?: string; event?: number }) => Pr
       given: (session) => [session, base],
       // One that failed is left to end with the test, after its evidence is
       // read.
-      end: async (ending) => {
-        if (!failing) await endSessions([ending]);
+      end: async (ending, failed) => {
+        if (!failed) await endSessions([ending]);
       },
-      note: () => { failing = true; },
     });
     const params = new URLSearchParams();
     if (link.run) params.set("run", link.run);

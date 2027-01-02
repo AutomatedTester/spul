@@ -38,7 +38,7 @@ export async function runPromoted(
     if (options.test !== undefined) params.test = options.test;
     if (options.client !== undefined) params.client = options.client;
     if (options.depHash !== undefined) params.dep_hash = options.depHash;
-    const session = await startReady(() => Session.start(caller, params), { note: (message) => t.diagnostic(message) });
+    const session = await startReady(() => Session.start(caller, params));
     let failed: { error: unknown } | undefined;
     try {
       await body(session);

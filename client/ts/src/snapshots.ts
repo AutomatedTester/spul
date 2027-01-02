@@ -15,11 +15,9 @@ export interface SnapshotOptions {
   /** What a setup or check function is called with: the session, unless this
    * says otherwise. */
   given?: (session: Session) => unknown[];
-  /** Ends a session that was not the test's own. */
-  end?: (session: Session) => Promise<unknown>;
-  /** Hears which of the project's functions failed, before its error is
-   * thrown. */
-  note?: (message: string) => void;
+  /** Ends a session that was not the test's own. `failed` says that one of
+   * the project's functions failed in it, and not for an error of Spul's. */
+  end?: (session: Session, failed: boolean) => Promise<unknown>;
 }
 
 /** The session to run a test in, from `start`, which starts one for it. When
@@ -35,6 +33,7 @@ export async function startReady(start: () => Promise<Session>, options: Snapsho
     if (snapshot === undefined || work === undefined) return session;
     const end = options.end ?? ((session: Session) => session.end());
     const named = work === "setup" ? snapshot.setup : snapshot.check!;
+    let failed = false;
     try {
       if (done.has(work)) {
         throw new SpulToolError(`snapshot ${snapshot.name}: its ${work} ${named} ran, but the test's session did not start from it`);
@@ -47,8 +46,13 @@ export async function startReady(start: () => Promise<Session>, options: Snapsho
         // An error of Spul's says nothing about the app: the next session
         // that wants the snapshot tries again.
         if (toolErrorOf(error) === undefined) {
-          options.note?.(`snapshot ${snapshot.name}: its ${work} ${named} failed`);
+          failed = true;
           await session.reportSnapshot(oneLine(error)).catch(() => undefined);
+          // The test did not run, so its failure has to say what did.
+          if (error instanceof Error) {
+            error.message = `snapshot ${snapshot.name}: its ${work} ${named} failed: ${error.message}`;
+            if (work === "check") error.message += " (a snapshot has what the databases and the browser hold, not what a service keeps in its memory)";
+          }
         }
         throw error;
       }
@@ -56,10 +60,10 @@ export async function startReady(start: () => Promise<Session>, options: Snapsho
       else await session.reportSnapshot();
     } catch (error) {
       // The first error wins over one from ending the session.
-      await end(session).catch(() => undefined);
+      await end(session, failed).catch(() => undefined);
       throw error;
     }
-    await end(session);
+    await end(session, false);
   }
 }
 

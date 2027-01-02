@@ -56,10 +56,9 @@ test("a snapshot that is missing is built, then checked, each in its own session
 for (const [what, work] of [["setup", { ...BUILD, setup: `${FILE}#noButton` }], ["check", check("noButton")]] as const) {
   test(`a ${what} that fails is the app's failure, and Spul hears why`, async () => {
     const fake = new Fake(work);
-    const notes: string[] = [];
-    await assert.rejects(startReady(fake.start, { root: ROOT, note: (note) => notes.push(note) }), SpulFailure);
+    const says = `snapshot signed-in: its ${what} ${FILE}#noButton failed: no button "Sign in"`;
+    await assert.rejects(startReady(fake.start, { root: ROOT }), (error) => error instanceof SpulFailure && error.message.startsWith(says));
     assert.deepEqual(fake.calls, ["session.new", 's1 snapshot.report no button "Sign in"', "s1 session.end"]);
-    assert.deepEqual(notes, [`snapshot signed-in: its ${what} ${FILE}#noButton failed`]);
   });
 }
 
