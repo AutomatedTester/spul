@@ -191,7 +191,10 @@ env = [
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
-env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+env = [
+  "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
+]
 
 # The Ruby probe's own tests start a Postgres server.
 [build.targets."rb:ruby"]
@@ -245,18 +248,19 @@ env = [
   "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
 ]
 
-# Its slice tests start services with the Node.js probe, as built, two of
-# them the conformance suite's shops on pg-boss and BullMQ. Its component tests mount the
+# Its slice tests start services with the Node.js probe, as built, some of
+# them the conformance suite's shops on pg-boss, BullMQ and MySQL. Its component tests mount the
 # samples of spul-build's, and its Ruby test loads the probe into a service.
 [build.targets."cargo:spul-engine"]
 inputs = [
   "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
-  "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
+  "probe/conformance/fixtures/mysql", "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
 ]
 deps = ["npm:@spul/probe-node"]
 env = [
   "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
   "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
   "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
