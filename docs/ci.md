@@ -104,7 +104,7 @@ npx spul view
 Open the address it prints, and choose the test by its name: those that failed
 come first. It has the page, the network and what each service did at every
 step. The run it was compared with is listed below the name once you have chosen
-it.
+it. To open the run that the line names, give its id: `npx spul view <run>`.
 
 | `spul ci` exits with | It means |
 | --- | --- |

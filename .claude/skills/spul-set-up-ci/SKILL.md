@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:b8e35e141c6a3015b71c0336b70a8c9f1fb9d73859160e8e549a6f159aee0b04
+# spul:generated sha256:ce098dd943841f03972180d0b6428c0e4c7d53dc0ad1d58f9e6252fc4057382c
 name: spul-set-up-ci
 description: "Write a GitHub Actions workflow that builds and tests a project with Spul, and show that it passes and that it fails when the app breaks. Use when a person asks to run Spul in CI, or when a Spul workflow lacks what the project now needs."
 license: Apache-2.0
@@ -130,8 +130,8 @@ gh run download <id> --name spul-recording --dir spul-recording
 mkdir -p target/spul && cp -R spul-recording/. target/spul/ && rm -r spul-recording
 ```
 
-Then `spul view`, or spul-read-divergence with the run its
-line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
+Then `spul view <run>`, or spul-read-divergence, with the run
+its line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
 
 ## Never
 

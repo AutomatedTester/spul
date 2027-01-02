@@ -127,8 +127,8 @@ gh run download <id> --name spul-recording --dir spul-recording
 mkdir -p target/spul && cp -R spul-recording/. target/spul/ && rm -r spul-recording
 ```
 
-Then `{{command view}}`, or {{skill spul-read-divergence}} with the run its
-line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
+Then `{{command view}} <run>`, or {{skill spul-read-divergence}}, with the run
+its line names. Exit code 3 means that Spul could not tell, which is no failure of the app.
 
 ## Never
 
