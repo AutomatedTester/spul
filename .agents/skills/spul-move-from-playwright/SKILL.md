@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:f7ac84d3291dbde3e32392d89013b2caaf6f3ce33da3a19dce1ef346f59cce84
+# spul:generated sha256:2b229f0047995f0e38bf49ae1421031d2150186d7cce9985ba62ce4d00a3cdf4
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -18,7 +18,7 @@ line: read what each test is about, and write that.
 
    - WebKit, touch or reduced motion in Firefox, or a site the project does not build;
    - a drag, a double or right click, a click with a key held, or a file dropped from outside;
-   - a colour field, or a slider that the page draws: `type` does not set these;
+   - a colour field, a slider that the page draws, or a checkbox hidden with `display: none`;
    - cookies from the start, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
      screenshots, or Python, Java or C#: Spul's client is in TypeScript.
 
@@ -119,7 +119,7 @@ load, and says why.
 | `getByText(t)` | `session.app.role("text", t)`, or the heading, button, link or cell whose name it is |
 | `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")`. A table row has its text for a name: `session.app.row({ contains: "ada@example.com" })`. A list item needs an `aria-label` |
 | `frameLocator` | Nothing: what is in an iframe is found like the rest of the page |
-| `click`, `check`, `uncheck`, `hover`, `scrollIntoViewIfNeeded` | `tap()`, `check()`, `uncheck()`, `hover()`, `scroll()` |
+| `click`, `check`, `uncheck`, `hover`, `scrollIntoViewIfNeeded` | `tap()`, `check()`, `uncheck()`, `hover()`, `scroll()`. Text and fields cannot be tapped: give text that can be clicked a role and a name, and `type` into a field. To a checkbox that the page hides and draws itself, go with `session.press("Tab")`, then `session.press("Space")` |
 | `fill(v)`, `clear()`, `press(key)` | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` for Enter after typing. A date is `type("2026-12-31")`, a slider `type("70")`. `press(key)` on a field or what has the focus, `session.press(key)` wherever that is |
 | `setInputFiles(path)` | `upload("path/in/the/repository.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", t)` of its label |
 | `waitForEvent("download")` | `const { downloads } = await link.tap()`. Each has a `name`, `bytes`, `text()` and `content()` |
@@ -130,15 +130,15 @@ load, and says why.
 | `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })`. The clock starts on 1 January 2000: for a test that needs today's date, set `clock.start` in `[world]` |
 | `toBeVisible`, `toBeHidden`, `toBeEnabled`, `toBeDisabled`, `toHaveValue` | The same. For a `<select>`, `toHaveValue` takes what the option says, not its `value` |
 | `textContent`, `isVisible`, `count`, and an `expect` of what they gave | The check itself, such as `toBeVisible()` |
-| `not.toBeVisible`, `toHaveCount` | `toBeHidden()`; `toHaveCount(n)`, of what a person can see |
-| `toHaveText(t)`, `toContainText(t)`, `toHaveTitle(t)` | `toBeVisible()` on the element with the whole text, one for each part if there is markup inside. A title is `role("document", t)` |
+| `not.toBeVisible`, `toHaveCount` | `toBeHidden()`; `toHaveCount(n)`, of what a person can see: what is transparent or scrolled out of a carousel does not count |
+| `toHaveText(t)`, `toContainText(t)`, `toHaveTitle(t)` | `toBeVisible()` on the element with the whole text, or on `role("text", { contains: t })` inside what the old test looked at; one for each part if there is markup inside. A title is `role("document", t)` |
 | `toBeChecked`, `toHaveAttribute` of `aria-selected` or `aria-current` | `toBeChecked()`, `toBeSelected()`, `toBeCurrent()`, each with `(false)` for not |
 | `toHaveURL`, any other `toHaveAttribute`, `toHaveClass`, `toHaveCSS`, `evaluate` | Nothing. Check what the page shows for it. If there is nothing, say so |
 | `page.route` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `page.route` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>`. For `route.abort`, the kind `drop` |
 | `request.get(path)` | `session.send("<service>", { method: "GET", path })` |
 | `viewport`, `locale`, `timezoneId`, `colorScheme`, `geolocation`, `permissions`, `userAgent`, `hasTouch`, `reducedMotion` | `device` in `[world]`, or in an override: `viewport`, `locale`, `timezone`, `color_scheme`, `location`, `permissions`, `user_agent`, `touch`, `reduced_motion` |
-| `extraHTTPHeaders`, `setOffline(true)` | `headers` in `[world]`; `session.lifecycle({ event: "offline" })`, then `"online"` |
+| `extraHTTPHeaders`, `setOffline(true)` | `headers` in `[world]`, which only the project's own services get; `session.lifecycle({ event: "offline" })`, then `"online"` |
 
 ## Never
 

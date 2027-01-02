@@ -41,7 +41,8 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | The test | Why it stays |
 | --- | --- |
 | Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
-| Needs a touch screen or `reducedMotion` in Firefox | Spul sets these in Chrome and Edge only |
+| Needs, in Firefox, a touch screen or `reducedMotion` | Spul sets these in Chrome and Edge only |
+| Ticks a checkbox that the page hides with `display: none` and draws itself | Spul cannot reach it yet. For one hidden in another way, see `check()` below |
 | Drags something, clicks twice, with the right button or with a key held, or drops a file on the page from outside | There is no such action |
 | Picks a colour | `type()` does not set one |
 | Starts with cookies, as `addCookies()` gives | Spul has no setting for it |
@@ -292,13 +293,13 @@ shopTest("adds to the basket", async (shop) => {
 | `getByRole("row").filter({ hasText: "ada@example.com" })` | `session.app.row({ contains: "ada@example.com" })`. The name of a table row is its text. A list item has none of its own: see below |
 | `first()`, `nth(1)` | A name for each, and a look inside it |
 | `frameLocator(...)` | Nothing: what is in an iframe is found like the rest of the page |
-| `click()`, `hover()`, `scrollIntoViewIfNeeded()` | `tap()`, `hover()`, `scroll()` |
+| `click()`, `hover()`, `scrollIntoViewIfNeeded()` | `tap()`, `hover()`, `scroll()`. A tap is for a control, such as a button or a link, and not for text: text that can be clicked needs a role and a name. A field needs no tap before `type()` |
 | `fill("mug")`, `clear()` | `type("mug")`, which replaces what was there; `type("")`. A date is typed as in Playwright: `type("2026-12-31")`. So is a slider: `type("70")` |
 | `press("Enter")` after typing | `type("mug\n")` |
-| `locator.press("ArrowDown")`, `page.keyboard.press("Escape")` | `press("ArrowDown")` on an element that has the focus or a field, `session.press("Escape")` |
-| `setInputFiles("test/photo.png")` | `upload("test/photo.png")` on what a person presses to pick the file |
+| `locator.press("ArrowDown")`, `page.keyboard.press("Escape")` | `press("ArrowDown")` on a field, or on an element that has the focus already; `session.press("Escape")` |
+| `setInputFiles("test/photo.png")` | `upload("test/photo.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", "Your photo")` of its label. The path starts at the root of the repository |
 | `waitForEvent("download")` | `const { downloads } = await session.app.link("Export").tap()`. Each has a `name`, `bytes`, `text()` and `content()` |
-| `check()`, `uncheck()` | The same |
+| `check()`, `uncheck()` | The same. For a box that the page hides and draws itself, go to it with `session.press("Tab")`, and then `session.press("Space")` |
 | `selectOption("Next day")` | `choose("Next day")`: what it says, and not its `value` |
 | `page.goBack()`, `page.goForward()` | `session.lifecycle({ event: "back" })`, or `"forward"` |
 | `page.reload()` | `session.open()` with the same address |
@@ -312,12 +313,13 @@ shopTest("adds to the basket", async (shop) => {
 | `textContent()`, `inputValue()`, `isVisible()`, `count()`, and an `expect` of what they gave | The check itself, such as `toBeVisible()` |
 | `toMatchAriaSnapshot()` | A check for each part that matters, by role and name |
 | `not.toBeVisible()`, `not.toBeAttached()` | `toBeHidden()` |
-| `toHaveText("Total: £30")`, `toContainText("£30")` | `expect(session.app.role("text", "Total: £30")).toBeVisible()` |
+| `toHaveText("Total: £30")` | `expect(session.app.role("text", "Total: £30")).toBeVisible()` |
+| `toContainText("£30")` | `expect(session.app.status().role("text", { contains: "£30" })).toBeVisible()`. Look inside what the old test looked at, or the same text elsewhere on the page will do |
 | `toHaveTitle("Shop")` | `expect(session.app.role("document", "Shop")).toBeVisible()` |
 | `toBeChecked()`, `not.toBeChecked()` | `toBeChecked()`, `toBeChecked(false)` |
-| `toHaveAttribute("aria-selected", "true")`, `toHaveAttribute("aria-current", "page")` | `toBeSelected()`, `toBeCurrent()`, each with `(false)` for not |
+| `toHaveAttribute("aria-selected", "true")`, `toHaveAttribute("aria-current", "page")` | `toBeSelected()`, `toBeCurrent()`, each with `(false)` for not. Any value of `aria-current` will do |
 | `toHaveURL()`, any other `toHaveAttribute()`, `toHaveClass()` | Nothing. Check what the page shows for it |
-| `toHaveCount(3)` | The same. It counts what a person can see |
+| `toHaveCount(3)` | The same, of what a person can see. Playwright also counts what is transparent or scrolled out of a carousel, so the number can differ |
 | `page.evaluate()`, `toHaveCSS()` | Nothing. Check what a person would see |
 | `page.route(url, ...)` | An answer in `spul.toml`: see below |
 | `request.get("/api/products")` | `session.send("shop", { method: "GET", path: "/api/products" })` |
@@ -326,7 +328,7 @@ shopTest("adds to the basket", async (shop) => {
 | `projects`, for two browsers | A run for each: `npx spul test`, and `SPUL_BROWSER=firefox npx spul test` |
 | `viewport`, `locale`, `timezoneId` | `device = { viewport = { width = 390, height = 844 } }` in `[world]`, with `locale` and `timezone` |
 | `colorScheme`, `geolocation`, `permissions`, `userAgent`, `hasTouch`, `reducedMotion` | `color_scheme`, `location`, `permissions`, `user_agent`, `touch` and `reduced_motion` in the same `device`: see below |
-| `extraHTTPHeaders` | `headers = { "x-beta" = "on" }` in `[world]` |
+| `extraHTTPHeaders` | `headers = { "x-beta" = "on" }` in `[world]`. Only your own services get them |
 | `context.setOffline(true)` | `session.lifecycle({ event: "offline" })`, then `"online"` |
 | `playwright show-trace` | `npx spul view` |
 | `page.screenshot()` | Nothing. Every step has one, in `spul view` |
@@ -355,7 +357,8 @@ tests = "my-app::on a phone*"
 device = { viewport = { width = 390, height = 844 }, touch = true, color_scheme = "dark", location = { latitude = 51.5, longitude = -0.1 }, permissions = { geolocation = "granted" } }
 ```
 
-A test cannot change these on its way, as `emulateMedia()` does: write one test for each.
+In Firefox a test with `touch` or `reduced_motion` is a tool error, so leave them out there. A
+test cannot change these on its way, as `emulateMedia()` does: write one test for each.
 
 ### What should not be there
 
