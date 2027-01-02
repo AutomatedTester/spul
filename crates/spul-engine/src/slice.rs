@@ -2307,7 +2307,9 @@ impl Prepared {
             databases,
             redis,
         } = self;
-        let ports = ports::give(&mut planned).await?;
+        let declared = config.services.iter().flat_map(|all| all.values());
+        let declared: Vec<u16> = declared.filter_map(|s| s.port).collect();
+        let ports = ports::give(&mut planned, &declared).await?;
         let (recording, code) = recording.unzip();
         let Behind {
             session,
