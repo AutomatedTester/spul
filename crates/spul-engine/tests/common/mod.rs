@@ -15,9 +15,9 @@ use std::{
 pub fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
+    let base = (std::process::id() % 500) as u16 * 20;
     loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
+        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000;
         let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
             continue;
         };

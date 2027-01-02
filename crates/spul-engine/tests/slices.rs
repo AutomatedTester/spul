@@ -2,7 +2,7 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use common::free_port;
 use serde_json::{json, Value};
@@ -297,6 +297,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.answer(200, json.loads(answer.read()))
             except Exception as e:
                 return self.answer(502, {"error": type(e).__name__})
+        if self.path == "/told":
+            return self.answer(200, {"host": self.headers["host"], "port": int(os.environ["PORT"]),
+                "own": os.environ.get("OWN"), "args": sys.argv[1:]})
+        if self.path == "/ask/told":
+            return self.answer(200, self.pricing("/told"))
         if self.path == "/ask/quick":
             return self.answer(200, self.pricing("/quick"))
         if self.path == "/ask":
@@ -337,6 +342,17 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
+
+/// The same repository, with no port in its tables.
+fn repo_without_ports(world: &str, pricing: &str) -> tempfile::TempDir {
+    let dir = repo(world, pricing);
+    let config = dir.path().join("spul.toml");
+    let whole = std::fs::read_to_string(&config).unwrap();
+    let lines = whole.lines().filter(|line| !line.starts_with("port = "));
+    let without: String = lines.flat_map(|line| [line, "\n"]).collect();
+    std::fs::write(&config, without).unwrap();
+    dir
+}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
@@ -383,7 +399,7 @@ services = ["pricing"]
 const BOTH: &str = "slice = \"both\"";
 
 struct Api {
-    daemon: Daemon,
+    daemon: Arc<Daemon>,
     session: String,
     run: String,
     reply: Value,
@@ -437,7 +453,8 @@ async fn start(dir: &Path) -> Result<Api, Error> {
     start_on(daemon(dir), dir).await
 }
 
-async fn start_on(daemon: Daemon, dir: &Path) -> Result<Api, Error> {
+async fn start_on(daemon: impl Into<Arc<Daemon>>, dir: &Path) -> Result<Api, Error> {
+    let daemon = daemon.into();
     let params = json!({"client": "none", "test": "@acme/shop::orders"});
     let reply = call(&daemon, Method::SessionNew, params).await?;
     Ok(Api {
@@ -955,6 +972,71 @@ async fn an_ended_session_leaves_its_ports_free_for_the_next() {
         api.send("shop", "POST", "/orders").await;
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);
     }
+}
+
+#[tokio::test]
+async fn sessions_of_one_slice_run_at_the_same_time_each_on_ports_of_its_own() {
+    let dir = repo_without_ports(
+        BOTH,
+        "workers = [[\"python3\", \"worker.py\", \"${port}\"]]\n\
+         env = { OWN = \"http://localhost:${port}/a\" }",
+    );
+    let config = dir.path().join("spul.toml");
+    let whole = std::fs::read_to_string(&config).unwrap();
+    let start_with = "start = [\"python3\", \"app.py\", \"--port=${port}\", \"${PORT}\"]";
+    let given = whole.replace("start = [\"python3\", \"app.py\"]", start_with);
+    std::fs::write(&config, given).unwrap();
+    std::fs::write(
+        dir.path().join("worker.py"),
+        "import pathlib, sys, time\n\
+         pathlib.Path('worker-' + sys.argv[1]).touch()\n\
+         while True: time.sleep(1)\n",
+    )
+    .unwrap();
+    // One daemon for both, as a project's tests have, and one of its own for
+    // the third, as another project on the machine has.
+    let shared = Arc::new(daemon(dir.path()));
+    let (one, two) = tokio::join!(
+        start_on(shared.clone(), dir.path()),
+        start_on(shared, dir.path())
+    );
+    let all = [one.unwrap(), two.unwrap(), start(dir.path()).await.unwrap()];
+    let mut ports = Vec::new();
+    for api in &all {
+        api.send("shop", "POST", "/orders").await;
+        let shop = api.send("shop", "GET", "/told").await["body"].clone();
+        let pricing = api.send("shop", "GET", "/ask/told").await["body"].clone();
+        for told in [&shop, &pricing] {
+            let port = told["port"].as_u64().unwrap();
+            assert!((20_000..25_000).contains(&port), "{told}");
+            assert_eq!(told["args"], json!([format!("--port={port}"), "${PORT}"]));
+            ports.push(port);
+        }
+        // Not the port, which is another in the next run.
+        assert_eq!(shop["host"], "shop");
+        assert_eq!(pricing["host"], "pricing");
+        let own = format!("http://localhost:{}/a", pricing["port"]);
+        assert_eq!(pricing["own"], json!(own));
+    }
+    for api in &all {
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+    for pricing in ports.iter().skip(1).step_by(2) {
+        assert!(dir.path().join(format!("worker-{pricing}")).exists());
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    assert_eq!(ports.len(), 6, "{ports:?}");
+}
+
+#[tokio::test]
+async fn a_service_with_a_port_of_its_own_is_called_by_it() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    let told = api.send("shop", "GET", "/ask/told").await["body"].clone();
+    let host = format!("localhost:{}", told["port"]);
+    assert_eq!(told["host"], json!(host));
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
 #[tokio::test]
@@ -3529,7 +3611,7 @@ async fn behind_on(engine: Wired, dir: &Path) -> Option<Api> {
     let params = json!({"test": "@acme/shop::orders"});
     let reply = call(&daemon, Method::SessionNew, params).await.unwrap();
     let api = Api {
-        daemon,
+        daemon: daemon.into(),
         session: reply["session"].as_str().unwrap().into(),
         run: reply["run"].as_str().unwrap().into(),
         reply,
