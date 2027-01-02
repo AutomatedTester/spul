@@ -99,6 +99,10 @@ fn subject(e: &Event) -> Option<String> {
             if b.get("name").is_some() {
                 s = format!("{s} {}", value(b.get("name")));
             }
+            if let Some(to) = b.get("to") {
+                let role = text(to, "role").unwrap_or_default();
+                s = format!("{s} to {role} {}", value(to.get("name")));
+            }
             Some(s)
         }
         Stream::Service => {

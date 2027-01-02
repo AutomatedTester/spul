@@ -9,6 +9,7 @@ promoted(
     await session.app.role("textbox", "CVC").press("Enter");
     await session.press("Shift+Tab");
     await session.app.role("button", "Scan card").upload("cards/front.png", "cards/back.png");
+    await session.app.role("listitem", "Visa").dragTo(session.app.role("list", "Used first"));
     await session.lifecycle({ event: "push", payload: { ["__proto__"]: { x: true }, "a-b": [1, null], title: "Paid" } });
     await session.lifecycle({ event: "background" });
     await session.caller.call("clock.advance", { session: session.id, to: "next_timer" });

@@ -18,10 +18,15 @@
 //! to the top over a frame of another site that can scroll, Firefox scrolls
 //! the page around the frame instead.
 //!
-//! Every viewport point in a batch is moved by the same offset, and scaled
-//! alike, as its first, so a batch whose points span frames (a drag out of
-//! one) is not supported. A frame that a transform or `zoom` makes larger or
-//! smaller is; one that is turned or skewed is not.
+//! While the button is down, pointer input stays with the document that got the
+//! press, wherever its points are. From a frame, that page hears the moves and
+//! the release wherever they are, but Firefox takes no point outside the frame
+//! and Chrome none above or left of it. From the top, over a frame, the browser
+//! says who hears them: as with a person's mouse that can be the frame alone,
+//! unless the page captured the pointer. So does a batch with several points, as
+//! each is moved by the same offset, and scaled alike, as its first. A frame that
+//! a transform or `zoom` makes larger or smaller is supported; one that is turned
+//! or skewed is not.
 //!
 //! A frame of the same site as the page around it shares its process, and
 //! a point sent to such a frame is moved by where the frame is, and not by its
@@ -31,7 +36,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Mutex, MutexGuard,
 };
 
 use serde_json::{json, Value};
@@ -203,6 +208,12 @@ struct Place {
     scale: f64,
 }
 
+impl Default for Place {
+    fn default() -> Self {
+        Place::TOP
+    }
+}
+
 impl Place {
     /// The top document itself.
     const TOP: Place = Place {
@@ -248,12 +259,31 @@ fn shift(actions: &mut Value, place: Place) {
     }
 }
 
+/// Whether the batch leaves the button down, or `None` if it does not touch it.
+fn leaves_down(actions: &Value) -> Option<bool> {
+    let sources = actions.as_array().map(Vec::as_slice).unwrap_or_default();
+    let pointers = sources.iter().filter(|s| s["type"] == "pointer");
+    let steps = pointers.filter_map(|s| s["actions"].as_array()).flatten();
+    steps
+        .filter_map(|step| match step["type"].as_str() {
+            Some("pointerDown") => Some(true),
+            Some("pointerUp") => Some(false),
+            _ => None,
+        })
+        .next_back()
+}
+
+/// A frame, or the top with no name, and where its content box starts.
+type Spot = (Option<String>, Place);
+
 /// Where input goes in one top-level context, remembering which frame the
 /// pointer is in.
 #[derive(Debug)]
 pub(crate) struct Router {
-    /// The frame the pointer was last moved into, if not the top.
-    pointer: Mutex<Option<String>>,
+    /// The frame the pointer was last moved into.
+    pointer: Mutex<Spot>,
+    /// Where the button went down, until it is up.
+    held: Mutex<Option<Spot>>,
     /// The frames made since this was last asked.
     made: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     /// Whether any was made before that.
@@ -272,6 +302,7 @@ impl Router {
         });
         Router {
             pointer: Mutex::default(),
+            held: Mutex::default(),
             made: Mutex::new(made),
             frames: AtomicBool::new(false),
         }
@@ -292,11 +323,41 @@ impl Router {
 
     /// Forgets the pointer's frame, as when the top document is replaced.
     pub(crate) fn reset(&self) {
-        self.set_pointer(None);
+        *lock(&self.pointer) = Spot::default();
     }
 
-    fn set_pointer(&self, frame: Option<String>) {
-        *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+    /// Whether the button is down.
+    pub(crate) fn button_down(&self) -> bool {
+        lock(&self.held).is_some()
+    }
+
+    /// Notes that these actions are about to be sent, before they are: the
+    /// button can be down even if nobody waits for the answer.
+    pub(crate) fn sending(&self, actions: &Value) {
+        if leaves_down(actions) == Some(true) {
+            *lock(&self.held) = Some(lock(&self.pointer).clone());
+        }
+    }
+
+    /// Whether a point of the viewport is neither above nor left of the frame
+    /// that the pointer is in.
+    pub(crate) fn below_start(&self, point: (f64, f64)) -> bool {
+        let (x, y) = lock(&self.pointer).1.enter(point);
+        x >= 0.0 && y >= 0.0
+    }
+
+    /// Whether these actions were to release a button that a frame holds.
+    pub(crate) fn left_held(&self, actions: &Value) -> bool {
+        let held = lock(&self.held);
+        leaves_down(actions) == Some(false) && matches!(&*held, Some((Some(_), _)))
+    }
+
+    /// Notes that these actions are over. One that failed to release the
+    /// button had no page left to release it on.
+    pub(crate) fn sent(&self, actions: &Value) {
+        if leaves_down(actions) == Some(false) {
+            *lock(&self.held) = None;
+        }
     }
 
     /// The context `actions` should be sent to, starting from `top`, with
@@ -305,27 +366,37 @@ impl Router {
         &self,
         bidi: &BidiClient,
         top: &str,
-        actions: Value,
+        mut actions: Value,
     ) -> ToolResult<(String, Value)> {
+        let to = |(frame, _): Spot| frame.unwrap_or_else(|| top.to_owned());
         match aim(&actions) {
             Aim::Top => Ok((top.to_owned(), actions)),
             _ if !self.any_frames() => Ok((top.to_owned(), actions)),
-            Aim::Pointer => {
-                let frame = self
-                    .pointer
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Ok((frame.unwrap_or_else(|| top.to_owned()), actions))
-            }
+            Aim::Pointer => Ok((to(lock(&self.pointer).clone()), actions)),
             aim @ Aim::Point(..) => {
-                let (context, actions) = find(bidi, top, aim, actions).await?;
-                self.set_pointer((context != top).then(|| context.clone()));
-                Ok((context, actions))
+                let held = lock(&self.held).clone();
+                let spot = match held {
+                    Some(held) => held,
+                    None => {
+                        let spot = find(bidi, top, aim).await?;
+                        *lock(&self.pointer) = spot.clone();
+                        spot
+                    }
+                };
+                shift(&mut actions, spot.1);
+                Ok((to(spot), actions))
             }
-            aim @ (Aim::Focus | Aim::Wheel { .. }) => find(bidi, top, aim, actions).await,
+            aim @ (Aim::Focus | Aim::Wheel { .. }) => {
+                let spot = find(bidi, top, aim).await?;
+                shift(&mut actions, spot.1);
+                Ok((to(spot), actions))
+            }
         }
     }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the address of a document says of its site. One with no host, such as
@@ -413,14 +484,9 @@ impl Stand {
     }
 }
 
-/// Looks up the frame `aim` names, starting from `top`, and moves the
-/// points in `actions` into the coordinates of where they are sent.
-async fn find(
-    bidi: &BidiClient,
-    top: &str,
-    aim: Aim,
-    mut actions: Value,
-) -> ToolResult<(String, Value)> {
+/// Looks up the frame `aim` names, starting from `top`, and says where input
+/// to it is sent.
+async fn find(bidi: &BidiClient, top: &str, aim: Aim) -> ToolResult<Spot> {
     let mut stand = Stand::top(top);
     let mut around: Option<Site> = None;
     // Whether the frame lets its page scroll.
@@ -475,10 +541,7 @@ async fn find(
         stand = scrolls.unwrap_or_else(|| Stand::top(top));
     }
     let (context, place) = stand.takes()?;
-    if context != top {
-        shift(&mut actions, place);
-    }
-    Ok((context, actions))
+    Ok(((context != top).then_some(context), place))
 }
 
 /// Whether Chrome says with `e` that the page a script was for made way for
@@ -627,6 +690,16 @@ mod tests {
             "actions": [{"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]
         }]);
         assert_eq!(aim(&press), Aim::Pointer);
+    }
+
+    #[test]
+    fn a_batch_says_whether_it_leaves_the_button_down() {
+        let of = |steps: Value| leaves_down(&json!([{"type": "pointer", "actions": steps}]));
+        let (down, up) = (json!({"type": "pointerDown"}), json!({"type": "pointerUp"}));
+        assert_eq!(leaves_down(&click(3.0, 4.5)), Some(false));
+        assert_eq!(of(json!([down])), Some(true));
+        assert_eq!(of(json!([up, down])), Some(true));
+        assert_eq!(of(json!([{"type": "pointerMove", "x": 1, "y": 1}])), None);
     }
 
     #[test]
