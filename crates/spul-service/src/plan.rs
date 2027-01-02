@@ -17,6 +17,8 @@ use crate::refs::{self, Kind};
 pub struct Planned {
     pub name: String,
     pub service: Service,
+    /// The port it listens on in this session.
+    pub port: u16,
     /// `dir` resolved against the directory of `spul.toml`.
     pub dir: PathBuf,
 }
@@ -114,6 +116,9 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     DatabaseEngine::Mongodb => {}
                 }
             }
+            let port = service
+                .port
+                .ok_or(ToolError::NotImplemented("a service with no port"))?;
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
                 None => root.to_path_buf(),
@@ -121,6 +126,7 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
             Ok(Planned {
                 name,
                 service: service.clone(),
+                port,
                 dir,
             })
         })

@@ -15,8 +15,8 @@ interface ServiceFields {
   dir?: string;
   /** Processes of the service that run beside start, such as a job runner: each run as start is. */
   workers?: string[][];
-  /** The port it listens on; Spul also sets PORT. */
-  port: number;
+  /** The one port it can listen on. When absent, each session gives it a free one, as PORT and wherever start, workers or env have ${port}. */
+  port?: number;
   /** A path Spul polls with GET until it answers 2xx; without it, ready once the port accepts connections. */
   ready?: string;
   env?: Record<string, string>;

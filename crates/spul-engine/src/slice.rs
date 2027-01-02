@@ -2395,7 +2395,8 @@ impl Prepared {
         let declared = config.services.iter().flatten();
         let services = declared.map(|(name, service)| {
             let service = Service {
-                port: service.port,
+                // None listens where one has no port: the slice does not run it.
+                port: service.port.unwrap_or_default(),
                 in_slice: planned.iter().any(|p| p.name == *name),
             };
             (name.clone(), service)
