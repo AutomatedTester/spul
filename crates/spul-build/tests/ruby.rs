@@ -3,7 +3,11 @@
 use std::fs::{self, File};
 use std::path::Path;
 
-use spul_build::{ruby::Ruby, BuildAdapter};
+use spul_build::{
+    pick::{Names, Pick},
+    ruby::Ruby,
+    BuildAdapter,
+};
 use spul_protocol::protocol::{ItemOutcome, RunItem};
 
 fn write(root: &Path, p: &str, c: &str) {
@@ -463,4 +467,69 @@ fn an_unknown_project_is_a_tool_error() {
     let ruby = Ruby::new(t.path());
     assert!(ruby.test(&["rb:ghost".into()]).is_err());
     assert!(ruby.build(&["npm:a".into()]).is_err());
+}
+
+/// The names of the items of a run of the tests `pick` is for.
+fn picked(ruby: &Ruby, root: &Path, files: &[&str], names: Names) -> Vec<String> {
+    let files = files.iter().map(|f| root.join(f)).collect();
+    let pick = Pick { files, names };
+    let items = ruby.test_picked(&["rb:cart".into()], "abc", &pick).unwrap();
+    items.into_iter().map(|i| i.name).collect()
+}
+
+#[test]
+fn minitest_runs_the_picked_tests_only() {
+    for version in ["~> 5.20", "~> 6.0"] {
+        for by_rake in [true, false] {
+            let t = tempfile::tempdir().unwrap();
+            let gems = format!("gem \"minitest\", \"{version}\"\ngem \"rake\"\n");
+            project(t.path(), "cart", &gems);
+            write(t.path(), "cart/test/cart_test.rb", CART_TEST);
+            let more = "require \"minitest/autorun\"\nclass MoreTest < Minitest::Test\n  \
+                        def test_adds = File.write(\"more.txt\", \"\")\nend\n";
+            write(t.path(), "cart/test/more_test.rb", more);
+            if by_rake {
+                let rakefile = "require \"rake/testtask\"\nRake::TestTask.new do |t|\n  \
+                                t.pattern = \"test/**/*_test.rb\"\nend\n";
+                // Minitest has a task of its own, which takes no TEST.
+                let own = "require \"minitest/test_task\"\nMinitest::TestTask.create\n";
+                let rakefile = if version == "~> 6.0" { own } else { rakefile };
+                write(t.path(), "cart/Rakefile", rakefile);
+            }
+            let ruby = installed(t.path());
+            let of = |files: &[&str], names| picked(&ruby, t.path(), files, names);
+            let containing = |name: &str| Names::Containing(name.into());
+            let adds = "cart::CartTest#test_adds";
+            assert_eq!(of(&[], containing(adds)), [adds]);
+            assert_eq!(
+                of(&["cart/test/cart_test.rb"], containing("test adds")),
+                [adds]
+            );
+            assert!(!t.path().join("cart/more.txt").exists());
+            let more = "cart::MoreTest#test_adds";
+            assert_eq!(of(&["cart/test/more_test.rb"], Names::Any), [more]);
+            assert_eq!(of(&[], containing("is empty")).len(), 1);
+            assert_eq!(of(&[], containing("gone")), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn rspec_runs_the_picked_examples_only() {
+    let t = tempfile::tempdir().unwrap();
+    project(t.path(), "cart", "gem \"rspec\"\n");
+    let spec = |name: &str| {
+        format!("RSpec.describe \"{name}\" do\n  it(\"adds\") {{ }}\n  it(\"pays\") {{ }}\nend\n")
+    };
+    write(t.path(), "cart/spec/cart_spec.rb", &spec("Cart"));
+    write(t.path(), "cart/spec/till_spec.rb", &spec("Till"));
+    let ruby = installed(t.path());
+    let of = |files: &[&str], names| picked(&ruby, t.path(), files, names);
+    let till = ["cart::Till adds", "cart::Till pays"];
+    assert_eq!(of(&["cart/spec/till_spec.rb"], Names::Any), till);
+    assert_eq!(
+        of(&[], Names::Containing("adds".into())),
+        ["cart::Cart adds", till[0]]
+    );
+    assert_eq!(of(&[], Names::Exactly(vec![till[1].into()])), till[1..]);
 }
