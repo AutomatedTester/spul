@@ -259,6 +259,8 @@ async fn carry(
         )));
     }
     let mut stood = both(&look.root, aim, drop);
+    // The point in what to drop on, wherever that goes.
+    let inside = (at.0 - now.bounds.x, at.1 - now.bounds.y);
     let mut at = at;
     'follow: for _ in 0..FOLLOWS {
         // A page looks at where the mouse is as it moves, and may have changed
@@ -267,16 +269,17 @@ async fn carry(
         for to in [nudged, at] {
             step(Input::Carry { to }).await?;
             let look = actor.tree.look().await?;
-            let stand = both(&look.root, aim, drop);
-            let Some(by) = scrolled(stood, stand) else {
+            let before = std::mem::replace(&mut stood, both(&look.root, aim, drop));
+            let (true, Some((_, place))) = (moved_together(before, stood), stood) else {
                 continue;
             };
-            at = (at.0 + by.0, at.1 + by.1);
-            let view = &look.root.bounds;
-            if at.0 < 0.0 || at.1 < 0.0 || at.0 >= view.width || at.1 >= view.height {
+            if within(at, &place) {
+                continue;
+            }
+            at = (place.x + inside.0, place.y + inside.1);
+            if !within(at, &look.root.bounds) {
                 break 'follow;
             }
-            stood = stand;
             continue 'follow;
         }
         return Ok(());
@@ -284,23 +287,29 @@ async fn carry(
     Err(Error::new(
         ErrorKind::ToolError,
         format!(
-            "{} \"{}\" was not dropped: where to drop it is near the edge of the page, and the \
-             browser scrolled the page by itself as the mouse came there, and took it away from \
-             the mouse",
+            "{} \"{}\" was not dropped: the page moved as the mouse came to where to drop it, and \
+             took that away from the mouse. A browser scrolls a page by itself while a drag is \
+             near its edge",
             aim.role, aim.name
         ),
     ))
 }
 
-/// How far the page went by itself, which the browser scrolls while a drag is near
-/// its edge: both went the same way, and the mouse is over something else. A page
-/// that makes room for what is dragged moves one of them alone.
-fn scrolled(before: Option<(Bounds, Bounds)>, now: Option<(Bounds, Bounds)>) -> Option<(f64, f64)> {
-    let ((item, place), (item_now, place_now)) = (before?, now?);
+/// Whether both went the same way, as when the browser scrolls a page while a
+/// drag is near its edge. A page that makes room for what is dragged moves one of
+/// them alone.
+fn moved_together(before: Option<(Bounds, Bounds)>, now: Option<(Bounds, Bounds)>) -> bool {
+    let (Some((item, place)), Some((item_now, place_now))) = (before, now) else {
+        return false;
+    };
     let by = (place_now.x - place.x, place_now.y - place.y);
     let item_by = (item_now.x - item.x, item_now.y - item.y);
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
-    (near(by, item_by) && !near(by, (0.0, 0.0))).then_some(by)
+    near(by, item_by) && !near(by, (0.0, 0.0))
+}
+
+fn within(at: (f64, f64), b: &Bounds) -> bool {
+    at.0 >= b.x && at.1 >= b.y && at.0 < b.x + b.width && at.1 < b.y + b.height
 }
 
 /// Where what is dragged and what to drop it on are, if both are still there.
