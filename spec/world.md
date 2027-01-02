@@ -509,7 +509,9 @@ on the session's clock, as the code that wrote it read that clock. The browser
 judges it by the machine's, so on a virtual clock Spul gives the browser the
 time the cookie has left as `Max-Age`, which takes the place of `Expires`. One
 that is over on the session's clock is removed, and a cookie with a `Max-Age`
-of its own is left as it is.
+of its own is left as it is. A tape holds a service's cookie with that
+`Max-Age`. A service with no probe keeps real time, so its cookies are left as
+they are.
 
 ### Snapshots
 
@@ -661,8 +663,9 @@ with that check, a browser and no slice
 
 **How long it lasts.** A snapshot with databases lasts as long as the daemon
 that saved it, which is one `spul test` or one `spul watch`, and is never
-written where a later run finds it. So forking a run that started from
-one works while that daemon is up, and answers `not_found` afterwards.
+written where a later run finds it. That daemon keeps the twenty that were
+asked for last, and builds another again when a test needs it. So forking a run that started from
+one works while that daemon has it, and answers `not_found` afterwards.
 
 ### Starting a test from a snapshot
 
@@ -697,9 +700,9 @@ waits, without taking the place of a session that could run.
 - When that session ends with neither, the next one that waits takes over its
   work.
 
-What `snapshot.report` says counts once its session has ended. A `session.new`
-that has waited for five minutes fails with a tool error that names the session
-it waited for.
+What `snapshot.report` says counts once its session has ended. A session has
+five minutes to build or check a snapshot that others wait for. After that one of
+them takes over its work, as a client that was killed never ends its session.
 
 A run that starts from a snapshot records it on the action stream when the
 restore finishes, before the app opens: `SnapshotRestoredBody` in
