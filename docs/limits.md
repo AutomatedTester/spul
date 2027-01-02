@@ -34,7 +34,7 @@ and where, is in [Supported frameworks](frameworks.md).
   clock, from Node.js alone so far.
 - **Saved starting states.** A test can start from [someone signed in](signing-in.md), with
   what the browser and the databases held. What a service keeps only in its memory
-  and the files it writes are not in it, and it lasts for one run of `spul test`.
+  and the files it writes are not in it, and it is made again for each run of `spul test`.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.

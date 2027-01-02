@@ -42,7 +42,9 @@ snapshot = "signed-in"
 
 Both paths start from the directory of `spul.toml`. `tests` is matched with the
 name of the package, `::` and the name of the test, and `*` stands for any text.
-For all tests, write `snapshot = "signed-in"` under `[world]` instead.
+Name only the tests that need it: nothing takes a snapshot away from a test again, so
+one of the sign-in page itself must not match, and nor must one with no browser
+(`client: "none"`), which has no page to sign in on.
 
 A test then starts signed in:
 
@@ -65,7 +67,8 @@ second `[world.snapshots.<name>]`.
 - **The browser's** cookies, local storage, session storage and IndexedDB.
 - **Every database of the services** that the test runs on, if Spul starts them: all rows,
   and all keys in Redis with the time they had left.
-- **The time.** A test starts at the time on Spul's clock where `signIn` stopped.
+- **The time**, if Spul starts a service. A test then starts at the time on Spul's clock where
+  `signIn` stopped.
 
 What a service keeps only in its memory is not saved, and nor are files it
 wrote. Services start again for each test.
@@ -90,6 +93,11 @@ For one run of `npx spul test`. The next run signs in again, so a saved sign-in
 is never older than the code it was made with. `npx spul watch` keeps it until it
 stops, or until you change something it was made from: the functions, the services' code,
 the migrations or the settings.
+
+An app with no service that Spul starts has no databases to save. What the browser
+holds is then kept in `target/spul` for later runs too, until the functions or the settings
+change. An edit to the app alone does not make a new one, so give it a `check`: when
+that fails, the next test signs in again.
 
 `snapshot` is not only for signing in. An order that was placed, or a
 basket with three things in it, is saved the same way.

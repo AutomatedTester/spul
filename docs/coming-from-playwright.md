@@ -322,7 +322,7 @@ shopTest("adds to the basket", async (shop) => {
 | `toHaveURL()`, any other `toHaveAttribute()`, `toHaveClass()` | Nothing. Check what the page shows for it |
 | `toHaveCount(3)` | The same, of what a person can see. Playwright also counts what is transparent or scrolled out of a carousel, so the number can differ |
 | `page.evaluate()`, `toHaveCSS()` | Nothing. Check what a person would see |
-| `storageState`, in `use` or as a file | `snapshot = "signed-in"` in `[world]`, for all tests or in an override for some: see [Signing in](signing-in.md) |
+| `storageState`, in `use` or as a file | `snapshot = "signed-in"` in an override for the tests that need it: see [Signing in](signing-in.md) |
 | `page.route(url, ...)` | An answer in `spul.toml`: see below |
 | `request.get("/api/products")` | `session.send("shop", { method: "GET", path: "/api/products" })` |
 | `test.skip()`, `test.fixme()` | `test("adds to the basket", { skip: "why" }, ...)` |
