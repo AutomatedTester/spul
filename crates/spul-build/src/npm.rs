@@ -1040,6 +1040,7 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
         outcome,
         reason,
         error_code: None,
+        details: None,
     }
 }
 

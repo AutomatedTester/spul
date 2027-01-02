@@ -762,6 +762,8 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
             baseline_after,
         },
         causes: (!causes.is_empty()).then_some(causes),
+        now: None,
+        was: None,
     });
     result
 }

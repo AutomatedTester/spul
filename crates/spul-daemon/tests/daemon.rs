@@ -183,6 +183,7 @@ impl Engine for Fake {
             detail: "Pay is disabled".into(),
             events: None,
             error_code: None,
+            candidates: None,
         })
     }
     async fn assert_history(
@@ -222,6 +223,7 @@ fn item(name: &str, outcome: ItemOutcome) -> RunItem {
         outcome,
         reason: None,
         error_code: None,
+        details: None,
     }
 }
 

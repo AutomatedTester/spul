@@ -556,6 +556,9 @@ export type Cause = { process: string; line: string } & (
  */
 export type Divergence = {
   line: string;
+  /** The value that differs, in this run and in the baseline. */
+  now?: string;
+  was?: string;
   process?: string;
   causes?: Cause[];
   frames: { before?: FrameRef; after?: FrameRef; baseline_before?: FrameRef; baseline_after?: FrameRef };
@@ -686,10 +689,38 @@ export interface ProtocolError {
   data: { kind: ErrorKind; error_code?: string; candidates: Candidate[]; choices?: Choice[]; next: NextCall[] };
 }
 
+/** What is known of a test that did not pass, in parts, beside the one line
+ * of its reason. */
+export interface ItemDetails {
+  /** What the test's own error said, with its line breaks. */
+  message?: string;
+  /** The line of the test that failed. */
+  at?: Place;
+  /** The locator that did not find one element. */
+  looked_for?: Locator;
+  /** How many it matched: 0, or 2 and up. */
+  matched?: number;
+  /** What the test can look for instead, closest first. */
+  candidates?: { locator: Locator; code?: string }[];
+  /** The run the test's own session recorded. */
+  run?: string;
+  /** The first difference from the last run that passed. */
+  changed?: { baseline: string; line: string; now?: string; was?: string };
+  /** What the test printed. */
+  output?: string;
+}
+
+/** A line of the project's own code; file is from the repository's root. */
+export interface Place {
+  file: string;
+  line: number;
+  source?: string;
+}
+
 export interface RunResult {
   outcome: Outcome;
   run: string;
-  items: { name: string; outcome: Outcome | "skipped"; reason?: string; error_code?: string }[];
+  items: { name: string; outcome: Outcome | "skipped"; reason?: string; error_code?: string; details?: ItemDetails }[];
   /** Why the run came out as it did, when no item says so. */
   reason?: string;
   /** The code of the problem reason describes. */
@@ -872,6 +903,8 @@ export interface AssertResult {
   events?: number[];
   /** The problem, in words, when it has a code. */
   error_code?: string;
+  /** When nothing matches the locator: what is closest to it. */
+  candidates?: Candidate[];
 }
 
 /** What assert.state checks of one element. */

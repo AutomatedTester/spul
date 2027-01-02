@@ -78,7 +78,7 @@
       "const": ["act.perform", "http.send", "tree.get", "timeline.query", "timeline.diverge", "contract.check", "build.run", "test.run", "handle.read", "graph.gaps", "request.list"]
     },
     "Error": {
-      "description": "Every error is actionable: it says what kind of failure it is, lists candidates where a choice was ambiguous, and lists the valid next calls.",
+      "description": "Every error is actionable: it says what kind of failure it is, lists candidates where a choice was ambiguous or, closest first, where nothing matched, and lists the valid next calls.",
       "type": "object",
       "required": ["code", "message", "data"],
       "properties": {
@@ -1062,7 +1062,8 @@
         "outcome": { "$ref": "#/$defs/Outcome" },
         "detail": { "type": "string" },
         "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
-        "error_code": { "description": "A problem with the test's setup that made the assertion fail, or failed it too, when that problem has a code: such as a request that nothing answers. An assertion that failed only because the app is not as it says has none.", "$ref": "#/$defs/ErrorCode" }
+        "error_code": { "description": "A problem with the test's setup that made the assertion fail, or failed it too, when that problem has a code: such as a request that nothing answers. An assertion that failed only because the app is not as it says has none.", "$ref": "#/$defs/ErrorCode" },
+        "candidates": { "description": "When the assertion failed because nothing matches its locator: the elements on the page that are closest to it, closest first.", "type": "array", "items": { "$ref": "#/$defs/Candidate" } }
       },
       "additionalProperties": false
     },
@@ -1170,8 +1171,9 @@
             "properties": {
               "name": { "type": "string" },
               "outcome": { "enum": ["pass", "fail", "tool_error", "skipped"] },
-              "reason": { "type": "string" },
-              "error_code": { "$ref": "#/$defs/ErrorCode" }
+              "reason": { "description": "Why it came out as it did, in one line.", "type": "string" },
+              "error_code": { "$ref": "#/$defs/ErrorCode" },
+              "details": { "$ref": "#/$defs/ItemDetails" }
             },
             "additionalProperties": false
           }
@@ -1181,6 +1183,54 @@
         "bytes": { "type": "integer", "minimum": 0 },
         "handles": { "description": "When items were cut to fit max_bytes: handles for the rest, for handle.read.", "type": "array", "items": { "$ref": "#/$defs/Handle" } }
       },
+      "additionalProperties": false
+    },
+    "ItemDetails": {
+      "description": "What is known of a test that did not pass, in parts, beside the one line of its reason. Each part is there when Spul knows it. A passing test has none.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "message": { "description": "What the test's own error said, with its line breaks, and nothing that Spul adds to the reason.", "type": "string", "minLength": 1 },
+        "at": { "$ref": "#/$defs/Place" },
+        "looked_for": { "description": "The locator that did not find one element, when that is why the test failed.", "$ref": "#/$defs/Locator" },
+        "matched": { "description": "How many elements looked_for matched: 0, or 2 and up.", "type": "integer", "minimum": 0 },
+        "candidates": { "description": "What the test can look for instead: the elements that looked_for matched, or when it matched none, those on the page that are closest to it, closest first. Not always all of them.", "type": "array", "items": { "$ref": "#/$defs/Suggestion" } },
+        "run": { "description": "The run that the test's own session recorded, for timeline.query, timeline.diverge and the live view.", "type": "string" },
+        "changed": { "$ref": "#/$defs/FirstChange" },
+        "output": { "description": "What the test printed. It can be cut at the start.", "type": "string", "minLength": 1 }
+      },
+      "dependentRequired": { "looked_for": ["matched"], "matched": ["looked_for"], "candidates": ["looked_for"] },
+      "additionalProperties": false
+    },
+    "Place": {
+      "description": "A line of the project's own code. file is from the repository's root, with / between its parts, and source is the line itself, without its indent.",
+      "type": "object",
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "source": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "Suggestion": {
+      "description": "An element a test can look for. code is how a test written with Spul's client says it, from the app or the session's page on, such as listitem(\"Mug\").button(\"Add to basket\"). It is absent when no role and name tell the element from the others.",
+      "type": "object",
+      "required": ["locator"],
+      "properties": { "locator": { "$ref": "#/$defs/Locator" }, "code": { "type": "string", "minLength": 1 } },
+      "additionalProperties": false
+    },
+    "FirstChange": {
+      "description": "The first difference between a failing test's run and its baseline, the last run that passed. line, now and was are those of the Divergence that timeline.diverge gives.",
+      "type": "object",
+      "required": ["baseline", "line"],
+      "properties": {
+        "baseline": { "type": "string" },
+        "line": { "type": "string", "minLength": 1 },
+        "now": { "type": "string" },
+        "was": { "type": "string" }
+      },
+      "dependentRequired": { "now": ["was"], "was": ["now"] },
       "additionalProperties": false
     },
     "ClockAdvanceParams": {
@@ -1433,6 +1483,8 @@
       "properties": {
         "kind": { "enum": ["changed", "missing", "extra"] },
         "line": { "type": "string", "minLength": 1 },
+        "now": { "description": "Where one value differs: what it is in this run, as line gives it. Long values are cut.", "type": "string" },
+        "was": { "description": "What that value was in the baseline.", "type": "string" },
         "event": { "$ref": "timeline.schema.json#/$defs/Event" },
         "counterpart": { "$ref": "timeline.schema.json#/$defs/Event" },
         "process": { "description": "The process the differing event happened in (its origin's process), when it has an origin.", "$ref": "timeline.schema.json#/$defs/Process" },

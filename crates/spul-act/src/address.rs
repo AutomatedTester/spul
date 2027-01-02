@@ -38,6 +38,7 @@ pub fn assert_url(found: &str, params: &AssertStateParams) -> ActResult<AssertRe
         detail,
         events: None,
         error_code: None,
+        candidates: None,
     })
 }
 

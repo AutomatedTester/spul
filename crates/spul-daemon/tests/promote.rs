@@ -65,6 +65,7 @@ impl Engine for App {
             detail: "ok".into(),
             events: None,
             error_code: None,
+            candidates: None,
         })
     }
 
@@ -78,6 +79,7 @@ impl Engine for App {
             detail: "ok".into(),
             events: None,
             error_code: None,
+            candidates: None,
         })
     }
 
