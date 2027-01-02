@@ -1286,6 +1286,9 @@ export const WHEEL_SCROLL_FRAMES = 60;
 /** In Gecko, how many frames without a scroll event end a scroll. */
 export const SCROLL_QUIET_FRAMES = 5;
 
+/** How many do elsewhere: about a second, as scrollend nearly always comes. */
+export const SCROLL_LOST_FRAMES = 60;
+
 /** The pending work of waiting for a file. */
 const DOWNLOAD = "download";
 
@@ -2078,31 +2081,20 @@ function installInputs(
   // A scroll is pending until scrollend. Headless Firefox (no async
   // pan-zoom) sends none after a wheel scroll, so in Gecko a scroll also
   // ends once the page has gone SCROLL_QUIET_FRAMES frames without a scroll
-  // event. Chrome always waits for scrollend: an app may act on it, and
-  // scroll snapping starts after it. Each hold has its own watcher, so a
+  // event. Chrome waits for scrollend: an app may act on it, and scroll
+  // snapping starts after it. But it sends none for the scroll that it does by
+  // itself under a selection or a drag held near the page's edge, so there
+  // SCROLL_LOST_FRAMES end one. Each hold has its own watcher, so a
   // scroll that ends and starts again is not counted twice. Frames are
   // counted with `later`, so a hidden page or frame counts too.
-  //
-  // Near its edge, a page also scrolls by itself under a mouse that selects or
-  // drags, and Chrome sends no scrollend for that. So after a press of the mouse
-  // frames without a scroll event end one there too. While the browser itself
-  // drags (then the page hears dragover), such a scroll is no work at all: it
-  // goes on until the page's end or the release.
-  const gecko = isGecko(win);
-  let pressed = false;
+  const quiet = isGecko(win) ? SCROLL_QUIET_FRAMES : SCROLL_LOST_FRAMES;
+  // What the browser drags has such a scroll go on until the page's end or the
+  // release, so it is no work until then. The page hears dragover meanwhile, and
+  // nothing else of the mouse. A drag over a frame may end in another one.
   let dragged = false;
-  win.addEventListener(
-    "pointerdown",
-    (e?: unknown) => {
-      pressed = (e as PointerEvent | undefined)?.pointerType === "mouse";
-      dragged = false;
-    },
-    capture,
-  );
-  for (const type of ["wheel", "keydown"]) win.addEventListener(type, () => (pressed = false), capture);
-  // What is dragged here from another frame was pressed there.
-  win.addEventListener("dragover", () => (pressed = dragged = true), capture);
-  for (const type of ["drop", "dragend"]) win.addEventListener(type, () => (dragged = false), capture);
+  win.addEventListener("dragover", (e?: unknown) => (dragged = (e as Event | undefined)?.isTrusted === true), capture);
+  for (const type of ["drop", "dragend", "dragleave", "pointerdown", "pointermove", "wheel", "keydown"])
+    win.addEventListener(type, () => (dragged = false), capture);
   let scroll: { end: () => void; frames: number } | undefined;
   const endScroll = () => {
     scroll?.end();
@@ -2110,7 +2102,7 @@ function installInputs(
   };
   const watchScroll = (held: NonNullable<typeof scroll>) => {
     if (scroll !== held) return;
-    if (++held.frames >= SCROLL_QUIET_FRAMES) endScroll();
+    if (++held.frames >= quiet) endScroll();
     else later(() => watchScroll(held));
   };
   win.addEventListener(
@@ -2123,7 +2115,7 @@ function installInputs(
       if (dragged) return;
       const held = { end: tracker.begin("scroll"), frames: 0 };
       scroll = held;
-      if (gecko || pressed) later(() => watchScroll(held));
+      later(() => watchScroll(held));
     },
     capture,
   );
