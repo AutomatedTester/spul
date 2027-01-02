@@ -133,13 +133,10 @@ jobs:
           cat "$RUNNER_TEMP/kept" "$RUNNER_TEMP"/speed/*.jsonl > results.jsonl
           git add results.jsonl
           git diff --cached --quiet && exit 0
-          # Every commit in this repository is its owner's.
-          git -c user.name="$OWNER" -c user.email="$OWNER_ID+$OWNER@users.noreply.github.com" \
+          # Every commit in this repository is David's, whoever owns it.
+          git -c user.name=AutomatedTester -c user.email=128518+AutomatedTester@users.noreply.github.com \
             commit -m "Speed of $GITHUB_SHA"
           git push origin performance-results
-        env:
-          OWNER: ${{ github.repository_owner }}
-          OWNER_ID: ${{ github.repository_owner_id }}
       - name: Judge them against the limits
         if: always()
         run: |
