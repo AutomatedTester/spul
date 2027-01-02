@@ -280,11 +280,12 @@ impl BrowserKind {
 
     /// The same for a browser with a window, whose page is `page` pixels wide
     /// and high: as large as it is without one unless the session's device
-    /// says otherwise, so that the app is laid out the same.
+    /// says otherwise, so that the app is laid out the same. Unless it is
+    /// `sized` already.
     ///
     /// Chrome stops drawing a page that another window covers, which would
     /// then never settle.
-    fn own_args_with_window(self, page: Option<(u32, u32)>) -> Vec<String> {
+    fn own_args_with_window(self, page: Option<(u32, u32)>, sized: bool) -> Vec<String> {
         // What is above the page: the tabs and the address, and in Chrome
         // two notices.
         const CHROME_BARS: u32 = 200;
@@ -293,12 +294,14 @@ impl BrowserKind {
             Self::Chrome | Self::Edge => {
                 let (width, height) = page.unwrap_or((780, 380));
                 let height = height.saturating_add(CHROME_BARS);
-                vec![
+                let mut args = vec![
                     "--disable-backgrounding-occluded-windows".into(),
                     "--disable-renderer-backgrounding".into(),
-                    format!("--window-size={width},{height}"),
-                ]
+                ];
+                args.extend((!sized).then(|| format!("--window-size={width},{height}")));
+                args
             }
+            Self::Firefox if sized => Vec::new(),
             Self::Firefox => {
                 let (width, height) = page.unwrap_or((1366, 682));
                 let height = height.saturating_add(FIREFOX_BARS);
@@ -526,10 +529,16 @@ impl LaunchOptions {
         }
     }
 
-    /// The arguments Spul always starts this browser with.
-    fn own_args(&self) -> Vec<String> {
+    /// The arguments Spul always starts this browser with, where a client's
+    /// are `theirs`. A size for the window that they or [`args`](Self::args)
+    /// have is not given another.
+    fn own_args(&self, theirs: &[Value]) -> Vec<String> {
         if self.headed {
-            return self.browser.own_args_with_window(self.page);
+            let sizes = ["window-size", "start-maximized", "-width", "-height"];
+            let given = self.args.iter().map(String::as_str);
+            let mut given = given.chain(theirs.iter().filter_map(Value::as_str));
+            let sized = given.any(|arg| sizes.iter().any(|size| arg.contains(size)));
+            return self.browser.own_args_with_window(self.page, sized);
         }
         let own = self.browser.own_args();
         own.iter().map(|&arg| arg.to_owned()).collect()
@@ -586,7 +595,8 @@ impl LaunchOptions {
             options["args"] = json!([]);
         }
         if let Some(args) = options["args"].as_array_mut() {
-            args.extend(self.own_args().into_iter().map(Value::from));
+            let own = self.own_args(args);
+            args.extend(own.into_iter().map(Value::from));
             args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
             if !self.trusted.is_empty() && self.browser != BrowserKind::Firefox {
@@ -1760,7 +1770,7 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
     .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Served::start(
         Command::new(binary)
-            .args(options.own_args())
+            .args(options.own_args(&[]))
             .arg("--no-remote")
             .arg("--profile")
             .arg(profile.path())

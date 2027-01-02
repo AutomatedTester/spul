@@ -18,7 +18,7 @@ pub(crate) struct Window {
     #[arg(long)]
     pub(crate) headed: bool,
     /// Wait this many milliseconds after each step, so that you can follow
-    /// it. The app's own clock does not see the wait.
+    /// it. An app on a virtual clock does not see the wait.
     #[arg(long, value_name = "MS", requires = "headed")]
     pub(crate) slow: Option<u64>,
 }
@@ -30,7 +30,7 @@ impl Window {
             return Err(
                 "--headed needs a screen, and there is no screen here: neither DISPLAY \
                         nor WAYLAND_DISPLAY is set. Leave --headed out, or give it a screen \
-                        that nobody sees: xvfb-run -a spul test --headed"
+                        that nobody sees by putting xvfb-run -a before the command"
                     .into(),
             );
         }

@@ -83,12 +83,13 @@ npx spul test e2e/counter.test.ts --headed --slow 500
 ```
 
 `--slow 500` waits half a second after each step, as Spul is otherwise too quick to
-follow. The app cannot tell: its clock does not count the wait. Each test opens a
-window of its own, which closes when the test ends. The page is as large as it is
-without a window.
+follow. The app cannot tell, as the clock that `spul.toml` gives it does not count
+the wait. With `clock = { mode = "real" }` it does. Each test opens its own browser,
+which closes when the test ends. Chrome also shows an empty window behind it. The page
+is as wide as it is without a window, and about as high.
 
-Keep the window in front, as a page is told when its window loses the focus. Some
-pages close a menu at that.
+Leave the window in front, and watch one file at a time. A page is told when its
+window loses the focus, and some close a menu at that.
 
 Before you commit, run `npx spul test`, or `npx spul test --affected` to leave out
 what has passed and not changed since. A test that passes alone does not say
