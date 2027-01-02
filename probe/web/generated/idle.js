@@ -56,16 +56,18 @@ var __spulIdle = (() => {
   var DRAG_END_MS = 1e3;
   var DROPPED_MS = 100;
   function neverEnds(win) {
-    const top = Array.from(win.location?.ancestorOrigins ?? []).at(-1);
-    if (top === void 0 || !win.navigator?.platform?.startsWith("Mac")) return false;
-    return siteOf(win.origin) !== siteOf(top);
+    if (!win.navigator?.platform?.startsWith("Mac")) return false;
+    if (win.origin === "null" && win.location?.origin !== "null") return true;
+    const origins = [win.location?.origin, ...Array.from(win.location?.ancestorOrigins ?? [])];
+    return new Set(origins.filter((o) => o && o !== "null").map((o) => siteOf(o))).size > 1;
   }
   function siteOf(origin) {
     const [protocol, host = ""] = origin.replace(/:\d+$/, "").split("://");
     const labels = host.split(".");
     return `${protocol}://${/^\d+$/.test(labels.at(-1)) ? host : labels.slice(-2).join(".")}`;
   }
-  function trackDrags(win, probe, tracker, letGo, setTimeout, endless = false) {
+  function trackDrags(win, probe, tracker, letGo, setTimeout, endless = () => false) {
+    const listen = win.addEventListener;
     let carried;
     let end;
     const over = () => {
@@ -81,23 +83,27 @@ var __spulIdle = (() => {
     const carries = () => carried !== void 0 && !carried.start.defaultPrevented && !carried.ended;
     const callOff = (now) => {
       const e = now.start;
+      const heard = new AbortController();
       const cancel = () => {
+        heard.abort();
         if (e.defaultPrevented) return;
         e.preventDefault();
         now.cut = true;
       };
-      win.addEventListener("dragstart", cancel, { once: true });
-      for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
-        const stop = e[name];
-        Object.defineProperty(e, name, {
-          configurable: true,
-          value: () => {
-            stop.call(e);
-            win.removeEventListener("dragstart", cancel);
-            queueMicrotask(cancel);
-          }
-        });
+      const last = () => {
+        if (e.cancelBubble || e.currentTarget === win && e.eventPhase !== Event.CAPTURING_PHASE) cancel();
+      };
+      for (const node of e.composedPath()) {
+        for (const capture of [true, false]) listen.call(node, "dragstart", last, { capture, signal: heard.signal });
       }
+      const stop = e.stopImmediatePropagation;
+      Object.defineProperty(e, "stopImmediatePropagation", {
+        configurable: true,
+        value: () => {
+          stop.call(e);
+          queueMicrotask(cancel);
+        }
+      });
     };
     win.addEventListener(
       "dragstart",
@@ -110,7 +116,7 @@ var __spulIdle = (() => {
           if (carried === now) over();
         };
         e.composedPath()[0]?.addEventListener("dragend", ended, { once: true });
-        if (endless) callOff(now);
+        if (endless()) callOff(now);
       },
       { capture: true }
     );
@@ -2148,7 +2154,7 @@ var __spulIdle = (() => {
       capture
     );
     for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
-    const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout, !isGecko(win) && neverEnds(win));
+    const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout, () => !isGecko(win) && neverEnds(win));
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);

@@ -28,15 +28,17 @@ interface Carried {
 
 /**
  * Whether the browser begins a drag in this window that it never ends. Chrome on
- * a Mac does in a frame of another site than the page at the top, for a tool that
- * drives it: no `dragend` comes, and the frame hears of no input after it, not of a
- * key either. What a page cannot tell to be another site is taken for the same.
+ * a Mac does in a sandboxed frame, and in one with another site anywhere around
+ * it, for a tool that drives it: no `dragend` comes, and the frame hears of no input after it, not of
+ * a key either. What a page cannot tell to be another site is taken for the same.
  */
 export function neverEnds(win: Window): boolean {
-  // Firefox has no such list, or none that matters: it does not hang.
-  const top = Array.from(win.location?.ancestorOrigins ?? []).at(-1);
-  if (top === undefined || !win.navigator?.platform?.startsWith("Mac")) return false;
-  return siteOf(win.origin) !== siteOf(top);
+  if (!win.navigator?.platform?.startsWith("Mac")) return false;
+  // "null" is a document without an address of its own, such as one of a data:
+  // URL. A sandbox has an address, and no origin.
+  if (win.origin === "null" && win.location?.origin !== "null") return true;
+  const origins = [win.location?.origin, ...Array.from(win.location?.ancestorOrigins ?? [])];
+  return new Set(origins.filter((o) => o && o !== "null").map((o) => siteOf(o!))).size > 1;
 }
 
 /** The protocol, and the last two labels of the host or all of an address. */
@@ -48,17 +50,19 @@ function siteOf(origin: string): string {
 
 /**
  * Follows the drags in a window. `letGo` ends the wait for the button that is
- * down, `setTimeout` is the window's own, and `endless` is what `neverEnds` says.
+ * down, `setTimeout` is the window's own, and `endless` asks `neverEnds`.
  * What it returns is to hear of each press.
  */
 export function trackDrags(
-  win: Pick<Window, "addEventListener" | "removeEventListener">,
+  win: Pick<Window, "addEventListener">,
   probe: ProbeGlobal,
   tracker: IdleTracker,
   letGo: () => void,
   setTimeout: (cb: () => void, ms: number) => unknown,
-  endless = false,
+  endless: () => boolean = () => false,
 ): () => void {
+  // The browser's own, before a page puts another in its place.
+  const listen: EventTarget["addEventListener"] = win.addEventListener;
   let carried: Carried | undefined;
   let end: (() => void) | undefined;
   const over = () => {
@@ -77,26 +81,31 @@ export function trackDrags(
   // goes first, as it may cancel the drag to carry it out by itself.
   const callOff = (now: Carried) => {
     const e = now.start;
+    const heard = new AbortController();
     const cancel = () => {
+      heard.abort();
       if (e.defaultPrevented) return;
       e.preventDefault();
       now.cut = true;
     };
-    // Added now, so after any listener that the page has on the window.
-    win.addEventListener("dragstart", cancel, { once: true });
-    // One that stops here never comes to the window. The microtask runs once the
-    // page's listener returns, when the event can still be cancelled.
-    for (const name of ["stopPropagation", "stopImmediatePropagation"] as const) {
-      const stop = e[name];
-      Object.defineProperty(e, name, {
-        configurable: true,
-        value: () => {
-          stop.call(e);
-          win.removeEventListener("dragstart", cancel);
-          queueMicrotask(cancel);
-        },
-      });
+    // Added now, so after the page's own on each element. The event ends at the
+    // window, or where the page stops it, which `cancelBubble` then says.
+    const last = () => {
+      if (e.cancelBubble || (e.currentTarget === win && e.eventPhase !== Event.CAPTURING_PHASE)) cancel();
+    };
+    for (const node of e.composedPath()) {
+      for (const capture of [true, false]) listen.call(node, "dragstart", last, { capture, signal: heard.signal });
     }
+    // After this one the element has no more listeners. The microtask runs as the
+    // page's own returns, when the event can still be cancelled.
+    const stop = e.stopImmediatePropagation;
+    Object.defineProperty(e, "stopImmediatePropagation", {
+      configurable: true,
+      value: () => {
+        stop.call(e);
+        queueMicrotask(cancel);
+      },
+    });
   };
 
   win.addEventListener(
@@ -111,7 +120,7 @@ export function trackDrags(
       };
       // On the element, which may have left the document by then.
       e.composedPath()[0]?.addEventListener("dragend", ended, { once: true });
-      if (endless) callOff(now);
+      if (endless()) callOff(now);
     },
     { capture: true },
   );
