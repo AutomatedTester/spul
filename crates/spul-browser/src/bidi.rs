@@ -619,4 +619,38 @@ mod tests {
             Value::Null
         )));
     }
+
+    /// A request with an address of its own, as Chrome tells of an icon's.
+    fn icon_event(initiator: &str, accept: &str, url: &str) -> Value {
+        json!({
+            "navigation": null,
+            "request": {
+                "url": url,
+                "destination": "",
+                "initiatorType": null,
+                "goog:resourceType": "Other",
+                "goog:resourceInitiator": {"type": initiator},
+                "headers": [{"name": "Accept", "value": {"type": "string", "value": accept}}],
+            },
+        })
+    }
+
+    #[test]
+    fn the_icon_that_chrome_asks_for_is_recognised() {
+        let (icon, images) = ("http://app.test/icon.svg", "image/avif,image/*,*/*;q=0.8");
+        assert!(is_browser_favicon(&icon_event("other", images, icon)));
+        // `<use href>`, written in the page and added by a script without one.
+        assert!(!is_browser_favicon(&icon_event("parser", images, icon)));
+        let part = "http://app.test/icons.svg#cart";
+        assert!(!is_browser_favicon(&icon_event("other", images, part)));
+        // A prefetch takes pages too.
+        let pages = "text/html,image/avif,*/*;q=0.8";
+        assert!(!is_browser_favicon(&icon_event("other", pages, icon)));
+        let mut image = icon_event("other", images, icon);
+        image["request"]["goog:resourceType"] = json!("Image");
+        assert!(!is_browser_favicon(&image));
+        let mut fetched = icon_event("other", images, icon);
+        fetched["request"]["initiatorType"] = json!("fetch");
+        assert!(!is_browser_favicon(&fetched));
+    }
 }

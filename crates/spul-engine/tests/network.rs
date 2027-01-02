@@ -1531,3 +1531,39 @@ async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
     let data = "http://replayed.test:8123/api/data?token=spul:redacted";
     assert!(urls.contains(&data), "{urls:?}");
 }
+
+/// Chrome asks for a page's icon some time after the page has loaded, so one
+/// run would have the request and the next not. What the page's own code
+/// fetches from there is recorded.
+#[tokio::test]
+async fn the_icon_that_a_page_names_is_the_browsers_to_ask_for() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg>\
+        <button onclick=\"fetch('/icon.svg').catch(() => {})\">Load</button>";
+    let icon = "[world.fixtures.icon]\nmatch = { url = \"http://app.test/icon.svg\" }\n\
+                response = { headers = { content-type = \"image/svg+xml\" }, body = \"<svg/>\" }\n";
+    // Nothing answers the second one's, which is no failure of the app.
+    for (more, taps) in [(icon, 1), ("", 0)] {
+        let dir = repo(&(page_fixture("page", "http://app.test/", html) + more));
+        let c = Client::new(dir.path(), options.clone(), false);
+        for waits in [0, 1] {
+            let (s, run) = c.open("@x/app::icon", "http://app.test/").await;
+            // Nothing says when the browser has asked.
+            tokio::time::sleep(Duration::from_secs(waits)).await;
+            for _ in 0..taps {
+                let tap = json!({
+                    "session": s, "intent": "tap",
+                    "locator": {"role": "button", "name": "Load"},
+                });
+                c.ok(Method::ActPerform, tap).await;
+            }
+            c.ok(Method::SessionEnd, json!({"session": s})).await;
+            let network = c.network(&run).await;
+            let asked = network.iter().filter(|e| {
+                e["phase"] == "request" && e["url"].as_str().unwrap().ends_with("/icon.svg")
+            });
+            assert_eq!(asked.count(), taps, "after {waits} s: {network:?}");
+            assert_eq!(c.outcome(&run), RunOutcome::Pass);
+        }
+    }
+}
