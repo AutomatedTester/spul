@@ -114,6 +114,9 @@ const RESPONSE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long the browser has to hand over the body of a request it holds.
 const REQUEST_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long after the answer to a command the one to another that went out
+/// just before it may come.
+const BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long stop asks for the body of a response the page never read.
 const UNREAD_BODY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -693,27 +696,25 @@ impl Interceptor {
                 Err(_) => collect(json!(["response"])).await?,
             };
             me.collector = collector["collector"].as_str().map(str::to_owned);
-        } else {
-            // What a page sends to a service has to be handed on, what a tape
-            // answers is compared with what the tape recorded, and the run
-            // says what the page sent.
-            let collector = bidi
-                .command(
-                    "network.addDataCollector",
-                    scope(json!({
-                        "dataTypes": ["request"],
-                        "maxEncodedDataSize": MAX_RECORDED_BODY,
-                    })),
-                )
-                .await;
-            match collector {
-                Ok(collector) => {
-                    request_bodies = true;
-                    me.collector = collector["collector"].as_str().map(str::to_owned);
-                }
-                Err(e) if services.is_some() => return Err(e.into()),
-                // The run says that bodies could not be read.
-                Err(_) => {}
+        }
+        // What a page sends to a service has to be handed on, what a tape
+        // answers is compared with what the tape recorded, and the run says
+        // what the page sent.
+        let mut asked = None;
+        if options.mode != Mode::Record {
+            let requests = scope(json!({
+                "dataTypes": ["request"],
+                "maxEncodedDataSize": MAX_RECORDED_BODY,
+            }));
+            let add = "network.addDataCollector";
+            if services.is_some() {
+                let collector = bidi.command(add, requests).await?;
+                request_bodies = true;
+                me.collector = collector["collector"].as_str().map(str::to_owned);
+            } else {
+                // Every session has one, so it goes out with the
+                // subscription, for no round trip of its own.
+                asked = Some(bidi.ask(add, requests));
             }
         }
         // Of its own, since only Chrome knows the event. Firefox refuses it,
@@ -721,7 +722,15 @@ impl Interceptor {
         let holds = bidi.ask("session.subscribe", scope(json!({"events": [PAUSED]})));
         let subscribed = bidi
             .command("session.subscribe", scope(json!({"events": wanted})))
-            .await?;
+            .await;
+        if let Some(asked) = asked {
+            // Refused, the run says that bodies could not be read.
+            if let Some(collector) = beside(asked).await {
+                request_bodies = true;
+                me.collector = collector["collector"].as_str().map(str::to_owned);
+            }
+        }
+        let subscribed = subscribed?;
         let holds = holds.await.unwrap_or_default();
         me.subscriptions = [subscribed, holds]
             .iter()
@@ -989,9 +998,21 @@ impl Interceptor {
             let _ = task.await;
         }
         self.unread().await;
-        for (method, params) in self.cleanup() {
+        // All at once: each is waited for, and none waits for another.
+        let mut cleanup = self.cleanup();
+        let last = cleanup.pop();
+        let asked: Vec<_> = cleanup
+            .into_iter()
+            .map(|(method, params)| (method, bidi.ask(method, params)))
+            .collect();
+        if let Some((method, params)) = last {
             if let Err(e) = bidi.command(method, params).await {
                 tool_errors.push(format!("{method}: {e}"));
+            }
+        }
+        for (method, done) in asked {
+            if beside(done).await.is_none() {
+                tool_errors.push(format!("{method}: the browser did not do it"));
             }
         }
         let mut state = lock(&self.state);
@@ -1310,6 +1331,12 @@ fn escaped(params: &Value) -> bool {
 /// response that says where it came from.
 fn may_be_at_hand(params: &Value) -> bool {
     params["request"]["destination"] == "image"
+}
+
+/// The answer to a command that went out just before one that was waited for,
+/// `None` if the browser refused it or does not answer.
+async fn beside(asked: impl std::future::Future<Output = Option<Value>>) -> Option<Value> {
+    tokio::time::timeout(BESIDE_WAIT, asked).await.ok()?
 }
 
 /// Whether `network.getData` failed because the request has no body: each
