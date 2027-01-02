@@ -912,7 +912,9 @@ export interface Methods {
       snapshot?: SessionSnapshot;
     };
   };
-  "session.end": { params: { session: string }; result: Record<string, never> };
+  /** failed: the session's test failed, which Spul cannot see when the
+   * check was the test's own: its run is then a fail. */
+  "session.end": { params: { session: string; failed?: boolean }; result: Record<string, never> };
   "app.open": { params: { session: string; url: string }; result: { version: number } };
   "act.perform": {
     params: {

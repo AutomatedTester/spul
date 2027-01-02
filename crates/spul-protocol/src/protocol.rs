@@ -119,7 +119,7 @@ impl Method {
     pub fn params_def(self) -> Option<&'static str> {
         match self {
             Method::SessionNew => Some("SessionNewParams"),
-            Method::SessionEnd => Some("SessionRef"),
+            Method::SessionEnd => Some("SessionEndParams"),
             Method::AppOpen => Some("AppOpenParams"),
             Method::ActPerform => Some("ActPerformParams"),
             Method::TreeGet => Some("TreeGetParams"),
@@ -1108,6 +1108,16 @@ impl SessionSnapshot {
 #[serde(deny_unknown_fields)]
 pub struct SessionRef {
     pub session: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionEndParams {
+    pub session: String,
+    /// `true` when the session's test failed, which Spul cannot see when
+    /// the check was the test's own: its run is then a fail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

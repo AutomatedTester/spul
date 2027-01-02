@@ -216,6 +216,14 @@ test("the network and clock body types describe schema-valid bodies", () => {
   assert.ok(validate("timeline", "Event", { seq: 1, t: 0, stream: "action", run: "r1", body: restored }));
 });
 
+test("a session's end can say that its test failed", () => {
+  for (const params of [{ session: "s1" }, { session: "s1", failed: true }]) {
+    const end = request(4, "session.end", params);
+    assert.ok(validate("protocol", "Request", end));
+    assert.ok(validate("protocol", "SessionEndParams", end.params));
+  }
+});
+
 test("clock requests and probe clock hooks are schema-valid", () => {
   const advance = request(4, "clock.advance", { session: "s1", to: "next_timer" });
   assert.ok(validate("protocol", "Request", advance));
