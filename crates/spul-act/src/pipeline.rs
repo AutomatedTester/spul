@@ -11,13 +11,13 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Place, Resolution};
 
 use crate::{
     closest,
     diff::diff,
+    drag::{self, Landing},
     filling, keys, tick,
     upload::{self, File},
     view::{
@@ -33,10 +33,12 @@ pub(crate) struct Aim {
     ancestors: Vec<Value>,
     pub(crate) role: String,
     pub(crate) name: String,
-    point: Option<(f64, f64)>,
+    pub(crate) point: Option<(f64, f64)>,
     /// Whether it is a `<select>` to choose in: the browser draws its list
     /// outside the page, where nothing can be pressed.
     is_select: bool,
+    /// Where to drop it, for a drag.
+    pub(crate) drop: Option<Landing>,
     /// The document aimed at, if the app can tell.
     pub(crate) document: Option<String>,
     /// The frame it is in, if any.
@@ -57,6 +59,11 @@ impl InFrame {
             document: place.around.last()?.document.clone(),
         })
     }
+
+    /// Whether what is at that place is in this frame, or in one in it.
+    pub(crate) fn holds(&self, place: &Place) -> bool {
+        place.around.iter().any(|s| s.document == self.document)
+    }
 }
 
 pub(crate) async fn perform(
@@ -68,9 +75,6 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
-    }
-    if params.intent == Intent::Drag {
-        return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let keys = match params.intent {
@@ -87,6 +91,11 @@ pub(crate) async fn perform(
     };
     let mut first: Option<(Option<String>, u64, Node)> = None;
     let mut chosen: Option<Chosen> = None;
+    let mut chosen_to: Option<Chosen> = None;
+    // Whether the wheel has turned for what to drop on.
+    let mut brought_drop = false;
+    // Where what is dragged was then.
+    let mut drag_from: Option<Bounds> = None;
     let mut attempts = 0;
     // Where the target was when the wheel last turned, and the points
     // already tried from there.
@@ -97,6 +106,10 @@ pub(crate) async fn perform(
     // aiming and pressing.
     if actor.app.show().await? {
         mark(actor).await?;
+        settle_first(actor, 1).await?;
+    }
+    if actor.app.button_down() {
+        drag::let_go(actor).await?;
         settle_first(actor, 1).await?;
     }
     let aim = loop {
@@ -130,6 +143,7 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: None,
                 is_select: false,
+                drop: None,
                 document,
                 frame: InFrame::of(&actor.tree.place(&target.id)),
             };
@@ -149,6 +163,7 @@ pub(crate) async fn perform(
                     name: target.name.clone(),
                     point: None,
                     is_select: false,
+                    drop: None,
                     document,
                     frame: InFrame::of(&actor.tree.place(&target.id)),
                 };
@@ -157,44 +172,56 @@ pub(crate) async fn perform(
         }
         check_actionable(target, params.intent, session)?;
 
-        // What is out of view is brought there in the page or the frame it is in.
-        let out = cut(&root, target);
-        let in_view = out.is_none();
-        let mut out = out.unwrap_or_else(|| shown(&root, target));
-        // A panel can cut off what lies in view too. That costs a question,
-        // so it is asked only once aiming has failed; a scroll does not aim.
-        let mut aimed = None;
-        let mut turn = None;
-        if in_view && params.intent != Intent::Scroll {
-            match pick_point(actor, &root, target, session).await {
-                Ok(point) => aimed = Some(point),
-                Err(covered) if covered.data.kind != ErrorKind::NotActionable => {
-                    return Err(covered)
-                }
-                Err(covered) => {
-                    turn = panel_turn(actor, &root, &out).await?;
-                    if turn.is_none() {
-                        return Err(covered);
-                    }
-                }
+        let to = match (params.intent, &params.to) {
+            (Intent::Drag, Some(to)) => {
+                let to = choose(actor, &root, &document, to, session, &mut chosen_to)?;
+                drag::check(target, to, session)?;
+                Some(to)
             }
-        } else {
-            turn = panel_turn(actor, &root, &out).await?;
+            (Intent::Drag, None) => return Err(drag::nowhere()),
+            _ => None,
+        };
+
+        let mut reach = reach(actor, &root, target, params.intent, session).await?;
+        let mut bring = target;
+        let mut land = None;
+        if reach.away && brought_drop {
+            return Err(drag::too_far(target, to.unwrap_or(target), session));
         }
-        // The panel can be out of view where the wheel is to be turned over
-        // it: the page or the frame that cuts it off there is scrolled first.
-        let off = turn.and_then(|(turn, node)| cut_part(&root, node, at_point(&turn)));
-        let mut turn = turn.map(|(turn, _)| turn);
-        let to_scroll = !in_view || turn.is_some();
-        if let Some(off) = off {
-            turn = None;
-            out = off;
+        if let (Some(to), false) = (to, reach.away) {
+            // What is dragged is in reach, and has to stay so.
+            let mut there = self::reach(actor, &root, to, params.intent, session).await?;
+            if there.away {
+                brought_drop = true;
+                bring = to;
+                // A turn that left it where it was is of something that it is
+                // not in, and can go all the way.
+                let apart = drag_from.replace(target.bounds) == Some(target.bounds);
+                if !apart {
+                    there.turn = there
+                        .turn
+                        .map(|turn| drag::halfway(turn, &target.bounds, &to.bounds));
+                }
+                if find(there.out.page, &target.id).is_some() {
+                    there.out.what = drag::between(&target.bounds, &there.out.what);
+                }
+                reach = there;
+            } else {
+                land = there.aimed;
+            }
         }
+        let Reach {
+            away: to_scroll,
+            in_view,
+            turn,
+            out,
+            aimed,
+        } = reach;
         let mut next = None;
         if to_scroll {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
-            if scrolled_from != Some(target.bounds) {
+            if scrolled_from != Some(bring.bounds) {
                 tried.clear();
             }
             // Over the panel that cuts it off, or the centre of what shows
@@ -209,7 +236,7 @@ pub(crate) async fn perform(
                 None => towards(&out.what, vec![middle]),
             };
             if more {
-                let mut points = wheel_points(actor, &out, target).await?;
+                let mut points = wheel_points(actor, &out, bring).await?;
                 if turn.is_some() {
                     // The page is not what cuts it off.
                     points.retain(|at| *at != middle);
@@ -224,16 +251,17 @@ pub(crate) async fn perform(
             // target shows all the same.
             if next.is_none() {
                 let shows = if in_view && params.intent == Intent::Scroll {
-                    pick_point(actor, &root, target, session).await.map(|_| ())
+                    pick_point(actor, &root, bring, session).await.map(|_| ())
                 } else {
                     Err(not_actionable(String::new(), session))
                 };
                 match shows {
                     Ok(()) => {}
                     Err(e) if e.data.kind != ErrorKind::NotActionable => return Err(e),
+                    Err(_) if brought_drop => return Err(drag::too_far(target, bring, session)),
                     Err(_) => {
                         return Err(not_actionable(
-                            format!("could not scroll {} into view", describe(target)),
+                            format!("could not scroll {} into view", describe(bring)),
                             session,
                         ))
                     }
@@ -243,7 +271,7 @@ pub(crate) async fn perform(
         if let Some((at, by)) = next {
             wheels += 1;
             tried.push(at);
-            scrolled_from = Some(target.bounds);
+            scrolled_from = Some(bring.bounds);
             turn_wheel(actor, at, by).await?;
             continue; // Scrolling can re-render: look again.
         }
@@ -259,12 +287,18 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: None,
                 is_select: false,
+                drop: None,
                 document,
                 frame,
             };
         }
 
         let point = aimed.expect("only a scroll does not aim");
+        let drop = to.zip(land).map(|(to, at)| Landing {
+            node: to.clone(),
+            place: actor.tree.place(&to.id),
+            at,
+        });
         if params.intent == Intent::Hover {
             // The move is the hover itself: it waits for the action event,
             // so all it sets off comes after that event and names it.
@@ -275,11 +309,17 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: Some(point),
                 is_select: false,
+                drop: None,
                 document,
                 frame,
             };
         }
-        actor.app.input(Input::Aim { at: point }).await?;
+        // A finger does not aim, and the mouse drags on a touch screen too.
+        let get_ready = match params.intent {
+            Intent::Drag => Input::Hover { at: point },
+            _ => Input::Aim { at: point },
+        };
+        actor.app.input(get_ready).await?;
 
         // Press only if nothing changed since aiming. Reading the tree fails
         // if its page goes meanwhile, which is no error if another came.
@@ -308,6 +348,7 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: Some(point),
                 is_select: option.is_some(),
+                drop,
                 document,
                 frame,
             };
@@ -328,6 +369,9 @@ pub(crate) async fn perform(
     }
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
+    }
+    if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
+        record["to"] = drop.record(to);
     }
     if params.intent == Intent::Upload {
         record["files"] = files.iter().map(|f| f.record.clone()).collect();
@@ -356,6 +400,7 @@ pub(crate) async fn perform(
             let keys = keys.expect("a press has its keys");
             type_keys(actor, &aim, Input::Chord { keys }, session, &cause).await?
         }
+        Intent::Drag => drag::drag(actor, &aim, params, &mut chosen_to, &cause).await?,
         Intent::Upload => pick(actor, &aim, &files, session, &cause).await?,
         Intent::Hover => {
             if let Some(at) = aim.point {
@@ -367,7 +412,7 @@ pub(crate) async fn perform(
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll | Intent::Drag => false,
+        Intent::Scroll => false,
     };
 
     let Look {
@@ -452,7 +497,7 @@ fn by_handle(l: &Locator) -> bool {
 }
 
 /// Asks the probe to mark an input it cannot see for itself.
-async fn mark(actor: &Actor<'_>) -> ActResult<()> {
+pub(crate) async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     probe(actor, ProbeCommand::Mark { reason: None }).await?;
     Ok(())
 }
@@ -460,14 +505,20 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
 /// The same, for what happened in the frame aimed at, if it is in one: the
 /// page waits for what the frame does about it.
 async fn mark_where(actor: &Actor<'_>, aim: &Aim) -> ActResult<()> {
-    if let Some(InFrame { frame, .. }) = &aim.frame {
-        probe_in(actor, Some(frame), ProbeCommand::Mark { reason: None }).await?;
-        // One that went on to another page may have said nothing.
-        if stands(actor, aim).await? {
-            return Ok(());
-        }
+    tell(actor, aim, ProbeCommand::Mark { reason: None }).await?;
+    Ok(())
+}
+
+/// Sends a command that marks an input to the probe where the target is, in its
+/// frame if it is in one.
+pub(crate) async fn tell(actor: &Actor<'_>, aim: &Aim, command: ProbeCommand) -> ActResult<Value> {
+    let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+    let reply = probe_in(actor, frame, command).await?;
+    // A frame that went on to another page may have marked nothing.
+    if frame.is_some() && !stands(actor, aim).await? {
+        mark(actor).await?;
     }
-    mark(actor).await
+    Ok(reply)
 }
 
 /// Whether the page aimed at is there, and the frame aimed at in it still
@@ -482,7 +533,7 @@ pub(crate) async fn stands(actor: &Actor<'_>, aim: &Aim) -> ActResult<bool> {
     })
 }
 
-async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
     probe_in(actor, None, command).await
 }
 
@@ -730,7 +781,7 @@ async fn choose_with_keys(
 
 /// Whether an input landed on another page than the one aimed at. The page
 /// marks what its frames hear, so another page in a frame is not found out.
-fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
+pub(crate) fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
     let aimed_at = aim.document.as_ref();
     aimed_at.is_some_and(|aimed_at| settled.marked_by.iter().any(|by| by != aimed_at))
 }
@@ -768,7 +819,7 @@ async fn settle_first(actor: &Actor<'_>, inputs: usize) -> ActResult<()> {
 }
 
 /// Settles after `inputs` marks and records the logs.
-async fn settle_and_log(
+pub(crate) async fn settle_and_log(
     actor: &Actor<'_>,
     inputs: usize,
     cause: Option<&str>,
@@ -783,7 +834,7 @@ async fn settle_and_log(
 }
 
 /// The node an action chose, on the page it chose it from.
-struct Chosen {
+pub(crate) struct Chosen {
     document: Option<String>,
     node: String,
     /// Whether it has been the only match at every look, hidden ones counted.
@@ -794,7 +845,7 @@ struct Chosen {
 /// later looks stay with that node: scrolling can reveal another match, or
 /// hide this one, and must not swap one for the other. A node drawn again
 /// with a new id is followed only if nothing else ever matched.
-fn choose<'t>(
+pub(crate) fn choose<'t>(
     actor: &Actor<'_>,
     root: &'t Node,
     document: &Option<String>,
@@ -1044,6 +1095,68 @@ pub(crate) fn has_state(n: &Node, state: &str) -> bool {
 
 fn has(list: &[String], what: &str) -> bool {
     list.iter().any(|s| s == what)
+}
+
+/// How a node can be reached.
+struct Reach<'t> {
+    /// Whether something has to be scrolled first.
+    away: bool,
+    /// Whether the node's middle is in view.
+    in_view: bool,
+    /// The turn of the wheel that brings it out of a panel that cuts it off.
+    turn: Option<ProbeWheel>,
+    /// The page or frame to scroll, if it is no panel.
+    out: Cut<'t>,
+    /// Where to aim at it. A scroll does not aim.
+    aimed: Option<(f64, f64)>,
+}
+
+/// Finds out how to reach a node. What is out of view is brought there in the
+/// page or the frame it is in.
+async fn reach<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
+    node: &'t Node,
+    intent: Intent,
+    session: &str,
+) -> ActResult<Reach<'t>> {
+    let out = cut(root, node);
+    let in_view = out.is_none();
+    let mut out = out.unwrap_or_else(|| shown(root, node));
+    // A panel can cut off what lies in view too. That costs a question, so it
+    // is asked only once aiming has failed; a scroll does not aim.
+    let mut aimed = None;
+    let mut turn = None;
+    if in_view && intent != Intent::Scroll {
+        match pick_point(actor, root, node, session).await {
+            Ok(point) => aimed = Some(point),
+            Err(covered) if covered.data.kind != ErrorKind::NotActionable => return Err(covered),
+            Err(covered) => {
+                turn = panel_turn(actor, root, &out).await?;
+                if turn.is_none() {
+                    return Err(covered);
+                }
+            }
+        }
+    } else {
+        turn = panel_turn(actor, root, &out).await?;
+    }
+    // The panel can be out of view where the wheel is to be turned over it:
+    // the page or the frame that cuts it off there is scrolled first.
+    let off = turn.and_then(|(turn, node)| cut_part(root, node, at_point(&turn)));
+    let mut turn = turn.map(|(turn, _)| turn);
+    let away = !in_view || turn.is_some();
+    if let Some(off) = off {
+        turn = None;
+        out = off;
+    }
+    Ok(Reach {
+        away,
+        in_view,
+        turn,
+        out,
+        aimed,
+    })
 }
 
 /// The most wheel turns one action makes to bring its target into view.

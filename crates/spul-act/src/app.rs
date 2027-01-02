@@ -28,6 +28,12 @@ pub enum Input {
     Hover { at: (f64, f64) },
     /// Press and release at `at`, the point last aimed at.
     Press { at: (f64, f64) },
+    /// Press at `at`, the point last aimed at, and hold it down to drag.
+    Hold { at: (f64, f64) },
+    /// Move what is held to `to`.
+    Carry { to: (f64, f64) },
+    /// Release what is held, where it is.
+    LetGo,
     /// Replace the text of the field that has the focus.
     ReplaceText { text: String },
     /// Press and release these keys, one after the other, each as WebDriver
@@ -97,6 +103,16 @@ pub trait App: Send + Sync {
     }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
+    /// Whether a [`Hold`](Input::Hold) was not let go, as when its action was
+    /// cancelled.
+    fn button_down(&self) -> bool {
+        false
+    }
+    /// Whether what is pressed in a frame, where the mouse is, can be dragged
+    /// out of it to this point.
+    fn drags_out_to(&self, _to: (f64, f64)) -> bool {
+        true
+    }
     /// The next dialog for picking files that the app opened, one it opened
     /// before this was asked too, or `None` if none does `within` that time.
     async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
@@ -140,6 +156,12 @@ impl<B: BrowserSession> App for B {
     async fn show(&self) -> ToolResult<bool> {
         BrowserSession::show(self).await
     }
+    fn button_down(&self) -> bool {
+        BrowserSession::button_down(self)
+    }
+    fn drags_out_to(&self, to: (f64, f64)) -> bool {
+        BrowserSession::drags_out_to(self, to)
+    }
     async fn language(&self) -> ToolResult<Option<String>> {
         BrowserSession::language(self).await
     }
@@ -165,6 +187,8 @@ impl<B: BrowserSession> App for B {
                 keys.iter().filter(|k| k["type"] == "keyDown").count()
             }
             Input::Keys { keys } | Input::Chord { keys } => keys.len(),
+            // The page marks no move and no release.
+            Input::Carry { .. } | Input::LetGo => 0,
             _ => 1,
         }
     }
@@ -181,6 +205,11 @@ fn webdriver_input(input: &Input) -> Value {
             json!({"type": "pointerDown", "button": 0}),
             json!({"type": "pointerUp", "button": 0}),
         ]),
+        Input::Hold { .. } => pointer(vec![json!({"type": "pointerDown", "button": 0})]),
+        Input::Carry { to: (x, y) } => {
+            pointer(vec![json!({"type": "pointerMove", "x": x, "y": y})])
+        }
+        Input::LetGo => pointer(vec![json!({"type": "pointerUp", "button": 0})]),
         Input::ReplaceText { text } => {
             json!([{"type": "key", "id": "spul-keyboard", "actions": replace_keys(text)}])
         }

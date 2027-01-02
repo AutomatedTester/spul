@@ -897,3 +897,145 @@ async fn a_hover_in_a_frame_without_scripts_settles() {
     app.act(Intent::Hover, "link", "Offer", None).await;
     app.close().await;
 }
+
+/// A list that sorts itself by the mouse, and a box that takes what the browser
+/// drags. Both are lower in the frame than it shows.
+const BOARD: &str = "<!doctype html><div style='height: 500px'></div>\
+    <style>p { margin: 0; height: 40px; width: 200px; user-select: none }</style>\
+    <p role=button id=one>One</p><p role=button>Two</p><p role=button id=three>Three</p>\
+    <p role=button id=carried draggable=true>Carried</p>\
+    <div role=button id=box style='height: 60px; width: 200px'>Box</div><h2 id=log></h2>\
+    <script>\
+      let held;\
+      one.onpointerdown = () => { held = true; };\
+      onpointerup = (e) => {\
+        if (held) log.textContent = `One on ${document.elementFromPoint(e.clientX, e.clientY)?.textContent}`;\
+        held = false; };\
+      carried.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');\
+      box.ondragover = (e) => e.preventDefault();\
+      box.ondrop = (e) => { e.preventDefault(); log.textContent = 'Carried to the box'; };\
+    </script>";
+
+#[tokio::test]
+async fn what_a_frame_shows_is_dragged_in_it() {
+    let firefox = std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox");
+    let scaled =
+        "style='width: 300px; height: 200px; transform: scale(1.5); transform-origin: 0 0'";
+    for (src, attributes) in [
+        ("board", "width=300 height=200"),
+        ("SITE/board", "width=300 height=200"),
+        ("board", scaled),
+        ("SITE/board", scaled),
+    ] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><div style='height: 900px'></div>\
+             <iframe src='{src}' {attributes}></iframe><div style='height: 900px'></div>"
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", BOARD)]).await else {
+            return;
+        };
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        let carried = drag(&app, "Carried", "Box").await;
+        // What a browser drags by itself, it does not always drop.
+        if firefox || src != "board" {
+            assert_eq!(carried.unwrap_err().data.kind, ErrorKind::ToolError);
+        } else {
+            carried.unwrap();
+            app.says("Carried to the box").await;
+        }
+        // The button is up, and what comes next goes where it is aimed.
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        app.close().await;
+    }
+}
+
+async fn drag(app: &App, from: &str, to: &str) -> ActResult<()> {
+    let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    within(actor.perform(&ActPerformParams {
+        intent: Intent::Drag,
+        locator: Some(locator("button", from)),
+        to: Some(locator("button", to)),
+        ..ActPerformParams::default()
+    }))
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn a_frame_that_goes_during_a_drag_leaves_no_button_down() {
+    for src in ["board", "SITE/board"] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><iframe id=frame src='{src}' height=800></iframe>\
+             <button onclick='log.textContent = `tapped ${{event.isTrusted}}`'>After</button>\
+             <p id=log></p><script>onmessage = () => frame.remove();</script>"
+        );
+        let board = BOARD.replace(
+            "let held;",
+            "let held, moves = 0;\
+             onpointermove = () => { if (held && ++moves === 2) parent.postMessage('', '*'); };",
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", &board)]).await else {
+            return;
+        };
+        let failed = drag(&app, "One", "Three").await.unwrap_err();
+        assert_eq!(failed.data.kind, ErrorKind::NotActionable, "{failed:?}");
+        app.act(Intent::Tap, "button", "After", None).await;
+        app.says("tapped true").await;
+        app.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_drag_out_of_a_frame_is_heard_by_the_frame_or_never_starts() {
+    let firefox = std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox");
+    let board = BOARD
+        .replace("height: 500px", "height: 0")
+        .replace("held = true;", "held = true; log.textContent = 'pressed';")
+        .replace(
+            "document.elementFromPoint(e.clientX, e.clientY)?.textContent",
+            "e.clientY > innerHeight && 'what is below'",
+        );
+    for src in ["board", "SITE/board"] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><button>Above</button><br>\
+             <iframe src='{src}' width=300 height=300></iframe><br><button>Below</button>"
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", &board)]).await else {
+            return;
+        };
+        for to in ["Above", "Below"] {
+            let dragged = drag(&app, "One", to).await;
+            if !firefox && to == "Below" {
+                dragged.unwrap();
+                app.says("One on what is below").await;
+                continue;
+            }
+            let failed = dragged.unwrap_err();
+            assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
+            assert!(failed.message.contains("out of a frame"), "{failed:?}");
+            let root = app.root().await;
+            assert!(!has(&root, "pressed"), "{}", outline(&root, 0));
+        }
+        app.close().await;
+    }
+}
+
+/// The page that drags does not hear of the drop in the other.
+#[tokio::test]
+async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
+    let page = "<!doctype html><title>Shop</title><style>p { margin: 0; width: 200px }</style>\
+        <p role=button id=mine draggable=true>Mine</p>\
+        <iframe src='SITE/board' width=300 height=300></iframe>\
+        <script>mine.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');</script>";
+    let board = BOARD.replace("height: 500px", "height: 0");
+    let Some(app) = App::open(&[("page", page), ("board", &board)]).await else {
+        return;
+    };
+    let failed = drag(&app, "Mine", "Box").await.unwrap_err();
+    assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
+    assert!(failed.message.contains("cannot tell"), "{failed:?}");
+    app.close().await;
+}
