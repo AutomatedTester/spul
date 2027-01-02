@@ -1050,6 +1050,37 @@ async fn a_service_with_a_port_of_its_own_is_called_by_it() {
 }
 
 #[tokio::test]
+async fn sessions_of_a_service_with_a_port_of_its_own_take_turns() {
+    let dir = repo(BOTH, "");
+    let daemon = Arc::new(daemon(dir.path()));
+    let new = |test: &str| {
+        let (daemon, test) = (daemon.clone(), format!("@acme/shop::{test}"));
+        let params = json!({"client": "none", "test": test});
+        async move { call(&daemon, Method::SessionNew, params).await }
+    };
+    let end = |new: Value| {
+        let (daemon, params) = (daemon.clone(), json!({"session": new["session"]}));
+        async move { call(&daemon, Method::SessionEnd, params).await.unwrap() }
+    };
+    let first = new("one").await.unwrap();
+
+    // It would wait for itself.
+    let error = new("one").await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    let why = "another session of the same test has";
+    assert!(error.message.contains(why), "{}", error.message);
+    assert!(error.message.contains("[services."), "{}", error.message);
+
+    let (second, third) = (tokio::spawn(new("two")), tokio::spawn(new("three")));
+    // Long enough for either to have failed as the port was taken.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!second.is_finished() && !third.is_finished());
+    end(first).await;
+    end(second.await.unwrap().unwrap()).await;
+    end(third.await.unwrap().unwrap()).await;
+}
+
+#[tokio::test]
 async fn a_run_has_names_where_its_session_had_addresses() {
     let dir = repo_without_ports(BOTH, "");
     let mut runs = Vec::new();
