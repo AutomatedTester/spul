@@ -33,8 +33,9 @@ use programs::Programs;
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
-/// How long creating a server's data may take.
-const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long creating a server's data may take: on a busy Windows machine, four
+/// at once have taken more than 120 s.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(240);
 /// How long the server has to accept connections once started.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often that is checked.
