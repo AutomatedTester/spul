@@ -107,9 +107,7 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     | DatabaseEngine::Redis
                     | DatabaseEngine::Mysql
                     | DatabaseEngine::Mariadb => {}
-                    DatabaseEngine::Mongodb => {
-                        return Err(ToolError::NotImplemented("MongoDB databases"));
-                    }
+                    DatabaseEngine::Mongodb => {}
                 }
             }
             let dir = match &service.dir {
@@ -434,9 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mongodb_database_is_said_to_be_missing_and_not_run_as_another() {
-        let mongodb = refused(json!({"engine": "mongodb"}), json!("jobs"));
-        assert!(mongodb.contains("MongoDB databases"), "{mongodb}");
+    fn a_mongodb_database_has_no_migrations() {
         let files = json!({"engine": "mongodb", "migrations": "db"});
         let files = refused(files, json!("jobs"));
         assert!(files.contains("no migrations"), "{files}");
@@ -502,10 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mongodb_database_that_a_service_of_the_slice_names_stops_it() {
+    fn a_mongodb_database_is_not_called_as_one_of_mongodbs_own() {
         let planned = |name: &str| {
             let config = json!({
-                "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
+                "services": {"shop": {
+                    "start": ["s"], "runtime": "other", "port": 1, "database": name,
+                }},
                 "databases": {name: {"engine": "mongodb"}},
             });
             let config: ServicesConfig = serde_json::from_value(config).unwrap();

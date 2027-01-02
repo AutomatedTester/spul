@@ -83,6 +83,8 @@ pub struct Recipe {
 
 #[derive(Debug, Clone, PartialEq)]
 enum How {
+    /// Nothing does: it starts empty.
+    Empty,
     /// The `.sql` files of a directory, in name order.
     Files(PathBuf),
     /// The project's own command.
@@ -112,6 +114,7 @@ impl Recipe {
                 env: migrate.env.clone().unwrap_or_default(),
                 inputs: migrate.inputs.iter().map(|i| root.join(i)).collect(),
             },
+            None if database.engine == DatabaseEngine::Mongodb => How::Empty,
             None => return Err(ToolError::Internal(unbuilt(name))),
         };
         let also = database.also.clone().unwrap_or_default();
@@ -155,6 +158,7 @@ impl Recipe {
             server.create_empty(&beside(name, other)).await?;
         }
         let (command, dir, env) = match &self.how {
+            How::Empty => return server.create_empty(name).await,
             How::Files(migrations) => return create(server, name, migrations).await,
             How::Command {
                 command, dir, env, ..
@@ -426,6 +430,12 @@ impl Servers {
         Clocks(self.0.iter().filter_map(of).collect())
     }
 
+    /// Says that the session has no clock of its own.
+    pub async fn time_is_real(&self) -> ToolResult<()> {
+        let told = self.0.iter().map(|serving| serving.server.time_is_real());
+        futures_util::future::try_join_all(told).await.map(drop)
+    }
+
     /// Stops them all, and gives what went wrong.
     pub async fn stop(self) -> Vec<ToolError> {
         let stopping = self.0.into_iter().map(|serving| serving.server.stop());
@@ -466,6 +476,10 @@ fn hash(engine: &dyn Engine, databases: &BTreeMap<String, Recipe>) -> ToolResult
     for (name, recipe) in databases {
         add(format!("{:?}", recipe.also).as_bytes());
         let dir = match &recipe.how {
+            How::Empty => {
+                add(name.as_bytes());
+                continue;
+            }
             How::Files(dir) => dir,
             how @ How::Command { inputs, .. } => {
                 add(name.as_bytes());
