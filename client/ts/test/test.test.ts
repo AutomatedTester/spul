@@ -29,7 +29,7 @@ const DAEMON = `
 
 /** What `node --test` says of `source`, a test file, with `env`, and what
  * its sessions started with. */
-async function run(source: string, env: Record<string, string>): Promise<{ code: number; out: string; started: unknown[] }> {
+async function run(source: string, env: Record<string, string>, reporter = "tap"): Promise<{ code: number; out: string; started: unknown[] }> {
   const dir = await mkdtemp(join(tmpdir(), "spul-test-"));
   try {
     const [file, started] = [join(dir, "a.test.mjs"), join(dir, "started")];
@@ -39,7 +39,7 @@ async function run(source: string, env: Record<string, string>): Promise<{ code:
     const inherited = Object.entries(process.env).filter(([name]) => !ours.test(name));
     const all = { ...Object.fromEntries(inherited), ...env, STARTED: started };
     const { code, out } = await new Promise<{ code: number; out: string }>((done) => {
-      execFile(process.execPath, ["--test", "--test-reporter=tap", file], { env: all }, (error, stdout) => {
+      execFile(process.execPath, ["--test", `--test-reporter=${reporter}`, file], { env: all }, (error, stdout) => {
         done({ code: error ? Number(error.code) : 0, out: stdout });
       });
     });
@@ -119,4 +119,60 @@ nodeTest("a body can end with any call", () => {
     test("opens", { skip: undefined, client: undefined }, async (session) => session.open("http://shop/"));
   };
   assert.equal(typeof written, "function");
+});
+
+/** A daemon that finds nothing, and the reporter's view of a failure. */
+const FINDS_NOTHING = DAEMON.replace(
+  "const data =",
+  `if (method === "act.perform") {
+        const error = { code: -32004, message: "nothing matches it", data: { kind: "not_found", candidates: [], next: [] } };
+        setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ jsonrpc: "2.0", id, error }) })));
+        return;
+      }
+      const data =`,
+);
+
+nodeTest("an error of the daemon's says which line of the test asked", async () => {
+  const source = `${FINDS_NOTHING}
+  test("pays", async (session) => {
+    await session.open("http://shop/");
+    await session.app.button("Pay").tap(); // here
+  });`;
+  const { out } = await run(source, { SPUL_URL: "ws://here" });
+  const lines = `\n\n${source}`.split("\n");
+  assert.match(out, new RegExp(`a\\.test\\.mjs:${lines.findIndex((line) => line.includes("// here")) + 1}:`), out);
+  assert.match(out, /nothing matches it/);
+});
+
+/** A reporter that says what each failed test printed, as Spul's reads it. */
+const REPORTS = `data:text/javascript,${encodeURIComponent(`export default async function* (source) {
+  for await (const { type, data } of source) {
+    const output = data.details?.error?.cause?.spulOutput;
+    if (type === "test:fail" && output !== undefined) yield JSON.stringify({ name: data.name, output }) + "\\n";
+  }
+}`)}`;
+
+nodeTest("a failure carries what its test printed, and nothing another did", async () => {
+  const { out } = await run(
+    `${DAEMON}
+    console.log("the file");
+    const fails = async (name) => {
+      console.log("said by", name);
+      await new Promise((done) => setTimeout(done, 20));
+      process.stderr.write("warned by " + name + "\\n");
+      throw Object.assign(new Error("no"), { name });
+    };
+    const caught = (name) => async () => {
+      await fails(name);
+    };
+    describe("at once", { concurrency: true }, () => { test("a", caught("a")); test("b", caught("b")); });
+    `,
+    { SPUL_URL: "ws://here" },
+    REPORTS,
+  );
+  const printed = out.split("\n").filter((line) => line.startsWith("{")).map((line): unknown => JSON.parse(line));
+  assert.deepEqual(printed, [
+    { name: "a", output: "said by a\nwarned by a\n" },
+    { name: "b", output: "said by b\nwarned by b\n" },
+  ], out);
 });

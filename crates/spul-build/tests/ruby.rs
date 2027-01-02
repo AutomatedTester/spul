@@ -464,3 +464,44 @@ fn an_unknown_project_is_a_tool_error() {
     assert!(ruby.test(&["rb:ghost".into()]).is_err());
     assert!(ruby.build(&["npm:a".into()]).is_err());
 }
+
+#[test]
+fn a_failed_ruby_test_says_its_line_and_all_of_its_message() {
+    let t = tempfile::tempdir().unwrap();
+    project(t.path(), "cart", "gem \"minitest\"\ngem \"rspec\"\n");
+    write(
+        t.path(),
+        "cart/test/cart_test.rb",
+        "require \"minitest/autorun\"\n\
+         class CartTest < Minitest::Test\n\
+         \x20 def test_breaks\n\
+         \x20   assert_equal(4, 1 + 2)\n\
+         \x20 end\n\
+         end\n",
+    );
+    write(
+        t.path(),
+        "cart/spec/cart_spec.rb",
+        "RSpec.describe \"Cart\" do\n\
+         \x20 it(\"breaks\") { expect(1 + 2).to eq 4 }\n\
+         end\n",
+    );
+    let items = installed(t.path()).test(&["rb:cart".into()]).unwrap();
+    let said: Vec<_> = items
+        .iter()
+        .map(|i| {
+            let details = i.details.clone().unwrap();
+            let at = details.at.unwrap();
+            (at.file, at.line, details.message.unwrap())
+        })
+        .collect();
+    assert_eq!(said.len(), 2, "{items:?}");
+    for (file, line, message) in [
+        ("cart/test/cart_test.rb", 4, "Expected: 4\n  Actual: 3"),
+        ("cart/spec/cart_spec.rb", 2, "expected: 4\n     got: 3"),
+    ] {
+        let found = said.iter().find(|s| s.0 == file).unwrap();
+        assert_eq!(found.1, line);
+        assert!(found.2.contains(message), "{:?}", found.2);
+    }
+}
