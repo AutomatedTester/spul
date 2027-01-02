@@ -33,6 +33,8 @@ before you start.
 - In a test with a `[world]`, which `spul init` writes, Spul controls the clock and
   the seed. Requests go only to what `spul.toml` names: services, fixtures, recorded
   tapes, and hosts that you let through.
+- Test files run side by side, also where the app has a server: each test gets
+  services of its own, on free ports.
 - One component can be tested alone, in a real browser.
 - `spul test --affected` runs only the tests that a change can reach, and `spul
   gaps` lists what a change leaves untested.
