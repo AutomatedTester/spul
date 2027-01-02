@@ -300,6 +300,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/told":
             return self.answer(200, {"host": self.headers["host"], "port": int(os.environ["PORT"]),
                 "own": os.environ.get("OWN"), "args": sys.argv[1:]})
+        if self.path == "/linked":
+            own = "http://localhost:" + os.environ["PORT"]
+            print("serving", own, flush=True)
+            back = "/echo?back=" + urllib.parse.quote(own + "/back", safe="")
+            sent = json.dumps({"hook": own + "/hook"}).encode()
+            return self.answer(200, {"own": own, "pricing": os.environ["SPUL_SERVICE_PRICING_URL"],
+                "answer": self.pricing(back, sent)})
         if self.path == "/ask/told":
             return self.answer(200, self.pricing("/told"))
         if self.path == "/ask/quick":
@@ -318,6 +325,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(502, {"error": type(e).__name__})
         if self.path == "/publish":
             on_loop(news.set)
+        if self.path.startswith("/echo"):
+            return self.answer(200, {"back": self.path, "sent": json.loads(body),
+                "own": "http://127.0.0.1:" + os.environ["PORT"] + "/a"})
         self.answer(200, {"total": 40})
 
 def stopping(*args):
@@ -1037,6 +1047,69 @@ async fn a_service_with_a_port_of_its_own_is_called_by_it() {
     let host = format!("localhost:{}", told["port"]);
     assert_eq!(told["host"], json!(host));
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_run_has_names_where_its_session_had_addresses() {
+    let dir = repo_without_ports(BOTH, "");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = start(dir.path()).await.unwrap();
+        // What a test reads of an answer is what its run has.
+        let reply = api.send("shop", "GET", "/linked").await;
+        let want = json!({
+            "own": "http://shop",
+            "pricing": "http://pricing",
+            "answer": {
+                "back": "/echo?back=http%3A%2F%2Fshop%2Fback",
+                "sent": {"hook": "http://shop/hook"},
+                "own": "http://pricing/a",
+            },
+        });
+        assert_eq!(reply["body"], want);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+        let run = api.store.run_info(&api.run).unwrap();
+        let events = api.store.events(&api.run, &Query::default()).unwrap();
+        for event in &events {
+            let text = event.body.to_string();
+            assert!(!text.contains("localhost:"), "{text}");
+        }
+        runs.push((run, events));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_tape_has_names_where_its_session_had_addresses_and_answers_the_next() {
+    let dir = repo_without_ports(BOTH, "");
+    let tape = record(dir.path(), "/linked").await;
+    let request = &tape["entries"][0]["request"];
+    assert_eq!(
+        request["url"],
+        "http://pricing/echo?back=http%3A%2F%2Fshop%2Fback"
+    );
+    assert_eq!(request["body"], r#"{"hook": "http://shop/hook"}"#);
+
+    let config = dir.path().join("spul.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, toml.replace(BOTH, "slice = \"shop\"")).unwrap();
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/linked").await;
+    let answer = &reply["body"]["answer"];
+    assert_eq!(answer["own"], "http://pricing/a", "{reply:#}");
+    let run = api.end().await;
+    assert_eq!(run.outcome, RunOutcome::Pass);
+    let differs = |said: &String| said.contains("did not record");
+    assert!(
+        !run.nondeterminism.iter().any(differs),
+        "{:?}",
+        run.nondeterminism
+    );
 }
 
 #[tokio::test]
