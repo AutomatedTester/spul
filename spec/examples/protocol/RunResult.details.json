@@ -1,0 +1,40 @@
+{
+  "outcome": "fail",
+  "run": "r-3",
+  "items": [
+    {
+      "name": "shop::adds a mug to the basket",
+      "outcome": "fail",
+      "reason": "error[element-not-found]: nothing matches {\"role\":\"button\",\"name\":\"Add to baskett\"}",
+      "details": {
+        "message": "error[element-not-found]: nothing matches {\"role\":\"button\",\"name\":\"Add to baskett\"}",
+        "at": { "file": "e2e/basket.test.ts", "line": 12, "source": "await session.app.button(\"Add to baskett\").tap();" },
+        "looked_for": { "role": "button", "name": "Add to baskett" },
+        "matched": 0,
+        "candidates": [
+          {
+            "locator": { "role": "button", "name": "Add to basket", "within": { "role": "listitem", "name": "Mug" } },
+            "code": "listitem(\"Mug\").button(\"Add to basket\")"
+          },
+          { "locator": { "handle": "n14" } }
+        ],
+        "run": "r-3-1",
+        "output": "the shop has 3 things\n"
+      }
+    },
+    {
+      "name": "shop::shows the total",
+      "outcome": "fail",
+      "reason": "status \"Total\": value is \"42.00\"",
+      "details": {
+        "run": "r-3-2",
+        "changed": {
+          "baseline": "r-2-2",
+          "line": "event 12 (tree): tree.children[3].name is \"42.00\"; the baseline r-2-2 had \"40.00\" at event 12",
+          "now": "\"42.00\"",
+          "was": "\"40.00\""
+        }
+      }
+    }
+  ]
+}
