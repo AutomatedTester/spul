@@ -508,7 +508,7 @@ async fn ask(
     let mut looks = 1;
     let mut result = loop {
         match bidi.command("script.callFunction", call.clone()).await {
-            // The frame has its next page by now. Looking changes nothing, so
+            // The frame should have its next page by now. Looking changes nothing, so
             // it can be done again.
             Err(e) if looks < LOOKS && is_of_a_page_gone(&e) => looks += 1,
             result => break result?,
@@ -602,13 +602,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_that_changes_its_page_as_it_is_looked_at_is_looked_at_again() {
-        let value = ask(&gone(1).await, "frame", "() => 1", &[]).await.unwrap();
-        assert_eq!(value["value"], 2);
+        for times in [1, LOOKS - 1] {
+            let value = ask(&gone(times).await, "frame", "() => 1", &[]).await;
+            assert_eq!(value.unwrap()["value"], times + 1);
+        }
     }
 
     #[tokio::test]
     async fn a_frame_whose_page_stays_gone_is_an_error() {
-        let asked = ask(&gone(usize::MAX).await, "frame", "() => 1", &[]).await;
+        let asked = ask(&gone(LOOKS).await, "frame", "() => 1", &[]).await;
         let error = asked.unwrap_err().to_string();
         assert!(error.contains("Cannot find context"), "{error}");
     }
