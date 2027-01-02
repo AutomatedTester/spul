@@ -9,13 +9,13 @@
  * `stage` has npm keep the packages aside, where nobody can install them until
  * a maintainer approves each with a second factor. `--rehearse` changes nothing
  * on npm: `ready` then only warns, and `stage` has npm do all but send them.
- * `notes` prints the version's section of CHANGELOG.md.
+ * `notes` prints the version's section of CHANGELOG.md, as GitHub shows it right.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { sectionOf } from "./changelog.ts";
+import { sectionOf, unwrapped } from "./changelog.ts";
 import { addressOf, main, versionOf } from "./packages.ts";
 import { integrityOf, manifestIn, onNpm } from "./registry.ts";
 import { left, names, obstacles, ordered, tagOf } from "./releases.ts";
@@ -71,7 +71,7 @@ else if (command === "stage" && values.packages !== undefined) await stage(value
 else if (command === "notes") {
   const notes = sectionOf(changelog, version);
   if (!notes) throw new Error(`CHANGELOG.md has nothing for ${version}`);
-  console.log(notes);
+  console.log(unwrapped(notes));
 } else {
   console.error("usage: node packaging/src/release.ts ready|stage|notes [--packages DIR] [--rehearse]");
   process.exitCode = 2;
