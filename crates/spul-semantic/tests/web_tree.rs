@@ -1272,7 +1272,9 @@ async fn only_the_top_level_document_sends_diffs() {
     // apart from the page's.
     page.load(r#"<p>Top</p><iframe srcdoc="<button>In</button>"></iframe>"#)
         .await;
-    page.eval(r#"await new Promise((r) => frames[0].document.readyState === "complete" ? r() : frames[0].addEventListener("load", r))"#)
+    // Until it holds its own document, a frame has a blank one, which counts
+    // as loaded.
+    page.eval(r#"if (!frames[0].document.querySelector("button")) await new Promise((r) => document.querySelector("iframe").addEventListener("load", r))"#)
         .await;
     let (v, root) = within(page.tree.snapshot()).await.unwrap();
     assert!(format!("{root:?}").contains("\"In\""), "{root:?}");
