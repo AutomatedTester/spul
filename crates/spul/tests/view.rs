@@ -39,9 +39,8 @@ fn repo_with_a_run() -> (tempfile::TempDir, String) {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let run = stdout
         .split_whitespace()
-        .find(|w| w.starts_with("r-"))
+        .find_map(|w| w.strip_prefix('(')?.strip_suffix(')'))
         .unwrap_or_else(|| panic!("no run id in {stdout:?}"))
-        .trim_end_matches(':')
         .to_string();
     (repo, run)
 }
