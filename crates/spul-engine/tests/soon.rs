@@ -246,8 +246,10 @@ async fn a_page_s_own_refresh_waits_for_the_clock() {
     let refresh = |content: &str, says: &str| {
         format!("<meta http-equiv=refresh content=\"{content}\"><script>say('{says}')</script>")
     };
+    // One that says how often it has loaded: its name outlives a reload.
+    let again = refresh("1", "Waiting ' + (name = +name + 1) + '");
     let pages = [
-        ("/", refresh("1", "Waiting")),
+        ("/", again),
         ("/to", refresh("1; URL='/done'", "Leaving")),
         ("/done", "<script>say('Done')</script>".into()),
         ("/gone", refresh("0;url=/done", "Moved")),
@@ -259,11 +261,11 @@ async fn a_page_s_own_refresh_waits_for_the_clock() {
     let advance = |ms: u64| app.call(Method::ClockAdvance, json!({ "ms": ms }));
     // Longer than the browser would have waited.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(app.says().await, ["Waiting at 0"]);
+    assert_eq!(app.says().await, ["Waiting 1 at 0"]);
     advance(999).await.unwrap();
-    assert_eq!(app.says().await, ["Waiting at 0"]);
+    assert_eq!(app.says().await, ["Waiting 1 at 0"]);
     advance(1).await.unwrap();
-    assert_eq!(app.says().await, ["Waiting at 1000"]);
+    assert_eq!(app.says().await, ["Waiting 2 at 1000"]);
     app.open("/to").await.unwrap();
     assert_eq!(app.says().await, ["Leaving at 1000"]);
     advance(1000).await.unwrap();
