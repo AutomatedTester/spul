@@ -174,21 +174,32 @@ async fn a_projects_command_finds_its_databases_in_the_form_it_reads() {
             dir.path(),
             "migrate.mjs",
             "import { writeFileSync } from 'node:fs';\n\
-             writeFileSync('urls', `${process.env.DATABASE_URL} ${process.env.QUEUE_URL}`);\n",
+             writeFileSync('urls', `${process.env.DATABASE_URL} ${process.env.QUEUE_URL} ${process.env.DB_AT} ${process.env.DB_URL}`);\n",
         );
         let table = json!({
-            "migrate": {"command": ["node", "migrate.mjs"], "inputs": ["migrate.mjs"]},
+            "migrate": {"command": ["node", "migrate.mjs"], "inputs": ["migrate.mjs"],
+                        "env": {"DB_AT": "${databases.shop.host}:${databases.shop.port}/${databases.shop.name}",
+                                "DB_URL": "${databases.shop.url}"}},
             "url": "jdbc:mysql://{host}:{port}/{database}?user={user}",
             "also": {"QUEUE_URL": "queue"},
         });
         let databases = Databases::default();
-        let server = serve(flavour, &databases, &recipe(dir.path(), engine, table)).await;
-        let server = server?;
+        let from = recipe(dir.path(), engine, table);
+        let server = serve(flavour, &databases, &from).await?;
         let urls = std::fs::read_to_string(dir.path().join("urls")).unwrap();
         let urls: Vec<&str> = urls.split(' ').collect();
         assert!(urls[0].starts_with("jdbc:mysql://127.0.0.1:"), "{urls:?}");
         assert!(urls[0].ends_with("/shop?user=spul"), "{urls:?}");
         assert!(urls[1].ends_with("/shop_queue?user=spul"), "{urls:?}");
+        // What the command calls it and its parts, whatever the form.
+        assert_eq!(urls[3], urls[0]);
+        assert_eq!(urls[0], format!("jdbc:mysql://{}?user=spul", urls[2]));
+        // A service has the same of a slice's own server.
+        let servers = databases.servers(from).await.unwrap();
+        let referred = &servers.referred()["shop"];
+        assert_eq!(referred.given, servers.urls()["shop"]["DATABASE_URL"]);
+        assert!(referred.usual.starts_with("mysql://spul@127.0.0.1:"));
+        assert!(servers.stop().await.is_empty());
         for database in ["shop", "shop_queue"] {
             server.query(database, "SELECT 1").await.unwrap();
         }

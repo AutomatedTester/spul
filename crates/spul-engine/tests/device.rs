@@ -6,6 +6,8 @@
 //! These need a browser (`SPUL_BROWSER` and its variables). Without one a
 //! test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
 
+mod common;
+
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -338,10 +340,7 @@ http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_fo
 "#;
 
 fn with_service(world: &str, options: LaunchOptions) -> Client {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .unwrap()
-        .port();
+    let port = common::free_port();
     let toml = format!(
         "[services.shop]\nstart = [\"python3\", \"app.py\"]\nruntime = \"python\"\n\
          port = {port}\nenv = {{ PAGE = {} }}\n\
