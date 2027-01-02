@@ -84,8 +84,8 @@ enum Data {
 
 impl Data {
     /// Puts it in `dir`, in place of what a server that died left there.
-    /// MongoDB 8 crashes on the data of a replica set that it was still to
-    /// be told to make.
+    /// MongoDB 8 and 9 crash on a copy that was still to be made a replica
+    /// set when its server died.
     async fn put(&self, dir: &Path) -> ToolResult<()> {
         let (data, to) = (self.clone(), dir.join(DATA));
         let put = tokio::task::spawn_blocking(move || {
@@ -110,15 +110,13 @@ fn internal(message: String) -> ToolError {
 
 impl Mongodb {
     /// Starts a server on `data`, in `dir`, that takes writes, in a replica
-    /// set of its own if `in_set`. If each try fails, the first says why.
+    /// set of its own if `in_set`. If that fails, the first try says why: the
+    /// later ones may fail of something else.
     async fn on(program: PathBuf, dir: Directory, data: Data, in_set: bool) -> ToolResult<Mongodb> {
-        let mut first = None;
+        let mut first: Option<ToolError> = None;
         for _ in 0..TRIES {
-            data.put(dir.path()).await?;
-            let port = free_port("MongoDB")?;
-            let mut server = spawn(&program, dir.path(), port, in_set)?;
-            match up(&mut server, dir.path(), port).await {
-                Ok(()) => {
+            match answering(&program, dir.path(), &data, in_set).await {
+                Ok((server, port)) => {
                     let mut server = Mongodb {
                         server,
                         program,
@@ -133,7 +131,12 @@ impl Mongodb {
                 Err(Failed::Exited(e)) => {
                     first.get_or_insert(e);
                 }
-                Err(Failed::Otherwise(e)) => return Err(e),
+                Err(Failed::Otherwise(e)) => {
+                    return Err(match first {
+                        Some(first) => internal(format!("{first}\nStarted again: {e}")),
+                        None => e,
+                    });
+                }
             }
         }
         Err(first.expect("at least one try"))
@@ -323,6 +326,26 @@ enum Failed {
     /// It ended, as it does when its port is taken: another may do.
     Exited(ToolError),
     Otherwise(ToolError),
+}
+
+impl From<ToolError> for Failed {
+    fn from(e: ToolError) -> Failed {
+        Failed::Otherwise(e)
+    }
+}
+
+/// A server on `data`, in `dir`, that answers on the port it is returned with.
+async fn answering(
+    program: &Path,
+    dir: &Path,
+    data: &Data,
+    in_set: bool,
+) -> Result<(Process, u16), Failed> {
+    data.put(dir).await?;
+    let port = free_port("MongoDB")?;
+    let mut server = spawn(program, dir, port, in_set)?;
+    up(&mut server, dir, port).await?;
+    Ok((server, port))
 }
 
 /// That `server` failed, quoting what it said was wrong.
