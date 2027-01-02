@@ -8,9 +8,12 @@ const answers = (status: number, body: object) => async () => new Response(JSON.
 test("the site waits for the package that the home page says to install", async () => {
   assert.ok(install.commands[0]!.endsWith(` ${install.onNpm}`), "the page installs another package");
   assert.deepEqual(await early([install], answers(404, {})), [`"${install.says}" awaits @spul/test on npm`]);
-  // Published, but not as what a plain install takes.
-  assert.equal((await early([install], answers(200, { "dist-tags": { next: "0.1.0" } }))).length, 1);
-  assert.deepEqual(await early([install], answers(200, { "dist-tags": { latest: "0.1.0" } })), []);
+  // Published, but not as what a plain install takes; then a version that only
+  // holds the name, and one on trial.
+  for (const tags of [{ next: "0.1.0" }, { latest: "0.0.0", next: "0.1.0-rc.1" }, { latest: "0.1.0-rc.1" }]) {
+    assert.equal((await early([install], answers(200, { "dist-tags": tags }))).length, 1, JSON.stringify(tags));
+  }
+  for (const latest of ["0.1.0", "0.10.2", "1.0.0"]) assert.deepEqual(await early([install], answers(200, { "dist-tags": { latest } })), [], latest);
 });
 
 test("npm that does not answer is no reason to go live", async () => {
