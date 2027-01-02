@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_build::driver::Driver;
 use spul_daemon::{Daemon, Dispatch};
 use spul_engine::Wired;
@@ -567,6 +567,7 @@ fn a_dependency_hash_that_is_not_one_is_refused() {
 #[tokio::test]
 async fn an_ended_sessions_browser_is_kept_warm_for_the_next_one() {
     let Some(options) = browser() else { return };
+    let firefox = options.browser == BrowserKind::Firefox;
     let c = Client::warm(Some(options));
     let start = || async {
         let new = c.ok(Method::SessionNew, json!({})).await;
@@ -585,14 +586,15 @@ async fn an_ended_sessions_browser_is_kept_warm_for_the_next_one() {
     // The next session takes the first one's browser, warm.
     let second = start().await;
     assert_eq!(c.launches.count(), 1);
-    // A session never shares a browser with one still running.
+    // A session shares the browser of one still running, but for Firefox's.
+    let launched = if firefox { 2 } else { 1 };
     let third = start().await;
-    assert_eq!(c.launches.count(), 2);
+    assert_eq!(c.launches.count(), launched);
     end(second).await;
     end(third).await;
     let fourth = start().await;
     end(fourth).await;
-    assert_eq!(c.launches.count(), 2);
+    assert_eq!(c.launches.count(), launched);
 
     // Shut down, the engine closes the browsers it kept warm, and starts
     // no more sessions.
@@ -600,7 +602,7 @@ async fn an_ended_sessions_browser_is_kept_warm_for_the_next_one() {
     let after = c.call(Method::SessionNew, json!({})).await.unwrap_err();
     assert_eq!(after.data.kind, ErrorKind::ToolError, "{after:?}");
     assert!(after.message.contains("shutting down"), "{after:?}");
-    assert_eq!(c.launches.count(), 2);
+    assert_eq!(c.launches.count(), launched);
 }
 
 #[tokio::test]
