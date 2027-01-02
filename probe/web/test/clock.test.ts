@@ -520,6 +520,52 @@ test("an idle callback's time runs out", async () => {
   assert.ok(steps < 1e9, "timeRemaining never reached 0");
 });
 
+test("a cookie the page sets lasts until the virtual clock says it is over", async () => {
+  const w = fakeWindow();
+  const set: unknown[] = [];
+  class FakeDocument {
+    get cookie() {
+      return "all=1";
+    }
+    set cookie(value: string) {
+      set.push(value);
+    }
+  }
+  class FakeStore {
+    async set(...args: unknown[]) {
+      set.push(args);
+    }
+  }
+  Object.assign(w.win, { Document: FakeDocument, CookieStore: FakeStore });
+  const clock = installClockOn(w.win, () => {}, { now_ms: START, seed: 0 }, (cb) => void setImmediate(cb));
+  const document = new FakeDocument();
+  const write = (cookie: string) => {
+    document.cookie = cookie;
+    return set.pop();
+  };
+  const hour = "expires=Sat, 01 Jan 2000 01:00:00 GMT";
+  assert.equal(write(`a=1; ${hour}; path=/`), `a=1; ${hour}; path=/; max-age=3600`);
+  assert.equal(write("a=; Expires=Thu, 01 Jan 1970 00:00:00 GMT"), "a=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; max-age=0");
+  // The browser makes what it will of the rest.
+  for (const cookie of ["a=1; path=/", `a=1; Max-Age=5; ${hour}`, "a=1; expires=never", hour]) {
+    assert.equal(write(cookie), cookie);
+  }
+  assert.equal(document.cookie, "all=1");
+
+  await clock.advance(START + 3_600_000);
+  assert.equal(write(`a=1; ${hour}`), `a=1; ${hour}; max-age=0`);
+
+  const store = new FakeStore();
+  await store.set("a", "1");
+  assert.deepEqual(set.pop(), ["a", "1"]);
+  const before = Date.now();
+  await store.set({ name: "a", value: "1", expires: START + 2 * 3_600_000 } as unknown);
+  const [[given]] = [set.pop()] as [[{ name: string; expires: number }]];
+  assert.equal(given.name, "a");
+  const left = given.expires - before;
+  assert.ok(left >= 3_600_000 && left < 3_660_000, `${left}`);
+});
+
 test("Date's prototype points back at the virtual Date", () => {
   const p = installed();
   const d = new p.win.Date();
