@@ -132,6 +132,7 @@ fn options(world: World, mode: Mode, tape: Option<Tape>, pricing: Service) -> Op
         ]),
         code: Some(format!("sha256:{}", "ab".repeat(32))),
         now_ms: None,
+        real_time: Default::default(),
         outside: None,
     }
 }
@@ -695,6 +696,7 @@ async fn faulty(faults: serde_json::Value) -> (Arc<ServiceGate>, Steps, Arc<Mute
     let sink = steps.clone();
     let options = Options {
         now_ms: Some(1000.0),
+        real_time: Default::default(),
         outside: None,
         ..options(with_faults(faults), Mode::Replay, None, live)
     };
